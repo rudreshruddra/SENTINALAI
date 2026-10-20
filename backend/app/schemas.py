@@ -12,7 +12,12 @@ class DeviceUpdateIn(BaseModel): name: str = Field(min_length=2, max_length=120)
 class ContactIn(BaseModel): name: str; phone: str; relationship: str
 class ProfileIn(BaseModel): full_name: str = Field(min_length=2, max_length=120); phone: str = Field(default="", max_length=40); location_label: str = Field(default="", max_length=120); emergency_mode: bool = False
 class NotificationIn(BaseModel): push_enabled: bool = True; email_enabled: bool = True; sms_enabled: bool = False; weekly_summary: bool = True
-class GeofenceIn(BaseModel): name: str = Field(min_length=2, max_length=120); latitude: float; longitude: float; radius_meters: int = Field(ge=50, le=10000); enabled: bool = True
+class GeofenceIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
+    longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    radius_meters: int = Field(ge=50, le=10000)
+    enabled: bool = True
 class BrowserConnectIn(BaseModel): name: str = Field(min_length=2, max_length=120); platform: str = Field(min_length=2, max_length=40); user_agent: str = Field(max_length=1000)
 class BrowserSyncIn(BaseModel): online: bool; battery_percent: int | None = Field(default=None, ge=0, le=100); network_type: str = Field(default="unknown", max_length=40); user_agent: str = Field(default="", max_length=1000)
 class LocationUpdateIn(BaseModel): latitude: float = Field(ge=-90, le=90); longitude: float = Field(ge=-180, le=180); accuracy_meters: int = Field(default=0, ge=0, le=100000)

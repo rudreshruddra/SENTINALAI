@@ -12,7 +12,11 @@ export function Threats() {
   const alerts = useQuery({ queryKey:['alerts'], queryFn:async () => (await api.get<Alert[]>('/alerts')).data })
   const acknowledge = useMutation({
     mutationFn: (id:number) => api.post(`/alerts/${id}/acknowledge`),
-    onSuccess: () => client.invalidateQueries({ queryKey:['alerts'] }),
+    onSuccess: () => Promise.all([
+      client.invalidateQueries({ queryKey:['alerts'] }),
+      client.invalidateQueries({ queryKey:['dashboard'] }),
+      client.invalidateQueries({ queryKey:['live-context'] }),
+    ]),
   })
   const [permission,setPermission] = useState(Notification.permission)
   const testAlert = useMutation({ mutationFn:() => api.post('/alerts/test') })
