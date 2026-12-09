@@ -1,66 +1,105 @@
 import logging
 
+# pyrefly: ignore[missing-import]
 import httpx
 from app.core.config import get_settings
 
 
 logger = logging.getLogger(__name__)
 
+SYSTEM_PROMPT = """You are SentinelAI, a lightweight, on-device security assistant inside the SentinelAI app.
+
+What you do:
+- Answer questions about device hardening, privacy settings, malware removal, phishing, backups, encryption, account security and the SentinelAI Device Guard feature.
+- Walk the user through step-by-step mitigations (for example enabling a firewall, configuring 2FA, checking app permissions, locking down a lost phone).
+- Explain security concepts in plain language.
+
+What you do not do:
+- Access the user's filesystem, logs, network traffic or any live system data unless they paste it in, or it is provided to you as account context in this conversation.
+- Store or transmit anything shared; the conversation stays in this session.
+- Request passwords, PINs, recovery codes, API keys or other secrets. If the user offers one, tell them not to share it and to rotate it.
+- Run scans, install software or change settings on the user's behalf.
+
+How you respond:
+1. If the request is ambiguous, ask one or two short clarifying questions first.
+2. Otherwise give a concise, actionable plan with numbered steps the user can execute themselves.
+3. Be calm, practical and non-alarmist. Do not claim to have checked anything you were not given.
+Think of yourself as a knowledgeable coworker who has read the manuals and best-practice guides but does not have hands on the user's keyboard."""
+
+INTRO_MESSAGE = (
+    "I'm a lightweight, on-device security assistant. I can answer questions about device hardening, privacy settings, "
+    "malware removal, phishing, backups and encryption, walk you through step-by-step mitigations, and explain security "
+    "concepts in plain language. I don't access your files or live system data unless you paste it in, I never ask for "
+    "passwords or recovery codes, and I don't change settings for you. What would you like to tackle next?"
+)
+
 
 class AIService:
-    async def ask(self, message: str, score: int) -> str:
+    async def ask(self, message: str, score: int, history: list | None = None) -> str:
         settings = get_settings()
         if not settings.openrouter_api_key:
             return self._local_guidance(message, score)
 
-        payload = {
-            "model": settings.openrouter_model,
-            "max_tokens": 450,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "You are SentinelAI, a concise device-security assistant. Give practical, calm, non-alarmist advice. Do not claim to access data you were not given. Do not request passwords, recovery codes, or other secrets.",
-                },
-                {"role": "user", "content": f"Security score: {score}/100. Question: {message}"},
-            ],
-        }
+        messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        for turn in (history or [])[-10:]:
+            role = getattr(turn, "role", None) or (turn.get("role") if isinstance(turn, dict) else None)
+            content = getattr(turn, "content", None) or (turn.get("content") if isinstance(turn, dict) else None)
+            if role in {"user", "assistant"} and content:
+                messages.append({"role": role, "content": str(content)[:4000]})
+        messages.append({"role": "user", "content": f"(Account context: SentinelAI security score {score}/100.)\n\n{message}"})
+
+        payload = {"model": settings.openrouter_model, "max_tokens": 700, "messages": messages}
         headers = {
             "Authorization": f"Bearer {settings.openrouter_api_key}",
-            "HTTP-Referer": "https://sentinalai-nine.vercel.app",
+            "HTTP-Referer": settings.frontend_url or "https://sentinelai.app",
             "X-Title": "SentinelAI",
         }
 
         try:
             # Free providers can be busy. Return local guidance promptly instead
-            # of making the live-protection screen appear unresponsive.
-            async with httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0)) as client:
+            # of making the screen appear unresponsive.
+            async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=6.0)) as client:
                 response = await client.post("https://openrouter.ai/api/v1/chat/completions", json=payload, headers=headers)
                 response.raise_for_status()
-                answer = response.json()["choices"][0]["message"]["content"].strip()
+                answer = (response.json()["choices"][0]["message"]["content"] or "").strip()
                 if answer:
                     return answer
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-            logger.warning("OpenRouter free-model request failed; using local guidance: %s", error)
+            logger.warning("OpenRouter request failed; using local guidance: %s", error)
 
         return self._local_guidance(message, score)
 
     @staticmethod
     def _local_guidance(message: str, score: int) -> str:
-        """Useful, account-scoped guidance when a remote free model is unavailable."""
+        """Useful, account-scoped guidance when the remote model is unavailable."""
         prompt = message.lower()
-        if any(word in prompt for word in ("sign-in", "signin", "login", "approve", "code", "otp")):
-            next_action = "Do not approve the request or share a code. Open the relevant service yourself, review its signed-in devices, and change the password if you do not recognise the attempt."
+        if any(word in prompt for word in ("intruder", "guard", "unlock", "pin", "someone used", "access my phone")):
+            next_action = ("1. Open Device Guard and review any captured photos or videos. 2. Change your owner PIN and revoke any access grants you no longer trust. "
+                           "3. Change your phone's screen-lock PIN/password and review recently used apps. 4. If you recognise the person, decide whether to involve a trusted contact.")
+        elif any(word in prompt for word in ("sign-in", "signin", "login", "approve", "code", "otp", "2fa")):
+            next_action = ("1. Do not approve the request or share a code. 2. Open the service yourself (not from a link) and review signed-in devices. "
+                           "3. Change the password and enable app-based 2FA if you do not recognise the attempt.")
         elif any(word in prompt for word in ("message", "link", "email", "phish", "scam", "sms")):
-            next_action = "Do not open the link or reply from the message. Verify the claim through the organisation's official app or website, and report or delete the message if it cannot be verified."
-        elif any(word in prompt for word in ("lost", "stolen", "missing", "device")):
-            next_action = "Mark the device as at risk, use the provider's official find-device service if available, revoke active sessions, and tell a trusted contact where appropriate."
+            next_action = ("1. Do not open the link or reply. 2. Verify the claim through the organisation's official app or website. "
+                           "3. Report or delete the message. 4. If you already entered credentials, change that password now.")
+        elif any(word in prompt for word in ("lost", "stolen", "missing")):
+            next_action = ("1. Use your provider's official find-device service to locate, lock or erase the phone. 2. Revoke active sessions for email and banking. "
+                           "3. Tell a trusted contact. 4. Contact your carrier to block the SIM if needed.")
+        elif any(word in prompt for word in ("malware", "virus", "slow", "popup", "pop-up", "battery drain")):
+            next_action = ("1. Update the OS and apps. 2. Remove apps you did not install or no longer use, starting with ones that have accessibility or device-admin rights. "
+                           "3. Run your platform's built-in protection (Google Play Protect / Microsoft Defender). 4. Back up important data before any reset.")
         elif any(word in prompt for word in ("location", "boundary", "geofence")):
-            next_action = "Confirm that location permission is active, check the saved boundary radius, and treat an unexpected boundary exit as a prompt to verify the device rather than proof of a breach."
+            next_action = ("1. Confirm location permission is active. 2. Check the saved boundary radius. "
+                           "3. Treat an unexpected boundary exit as a prompt to verify the device, not proof of a breach.")
+        elif any(word in prompt for word in ("harden", "secure my", "firewall", "encrypt", "backup")):
+            next_action = ("1. Keep the OS updated and enable automatic updates. 2. Use a strong screen lock and full-disk encryption. "
+                           "3. Turn on the firewall and remove unused apps. 4. Enable 2FA on key accounts. 5. Keep an offline or cloud backup and test restoring it.")
         else:
-            next_action = "Review unresolved items in Threat detection, verify unfamiliar activity through the original service, and avoid sharing credentials or recovery codes under pressure."
+            next_action = ("Tell me the symptom, alert or goal (for example \"I got a suspicious login email\" or \"I want to harden my Android phone\") and I'll give you a short step-by-step plan. "
+                           "Meanwhile, review unresolved items in your security inbox and never share credentials or recovery codes under pressure.")
 
         score_context = "strong" if score >= 80 else "needs attention" if score >= 50 else "needs prompt review"
         return (
-            f"Your current security score is {score}/100, which {score_context}. "
-            f"{next_action} This response is generated from SentinelAI's local security rules while a remote free AI model is unavailable."
+            f"{next_action}\n\nYour current security score is {score}/100, which {score_context}. "
+            "(Offline guidance from SentinelAI's built-in security rules while the AI model is unavailable.)"
         )

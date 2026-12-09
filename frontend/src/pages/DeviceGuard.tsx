@@ -1,0 +1,926 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  Eye,
+  KeyRound,
+  Lock,
+  Plus,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  UserCheck,
+  Video,
+  Volume2,
+  X,
+} from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { FaceCapture } from '../components/FaceCapture'
+import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
+
+type GuardConfig = {
+  configured: boolean
+  duress_configured?: boolean
+  owner_face_path?: string
+  enabled: boolean
+  photo_after: number
+  video_after: number
+  alarm_after: number
+  video_seconds: number
+  alarm_enabled: boolean
+  email_alerts: boolean
+  lock_on_open: boolean
+  lock_on_move: boolean
+  move_range_meters: number
+  anchor_lat: string
+  anchor_lon: string
+  anchor_accuracy?: number
+  anchor_label?: string
+  anchor_updated_at?: string | null
+  failed_streak: number
+  grants: number
+}
+
+type AccessGrant = {
+  id: number
+  name: string
+  relationship: string
+  face_path?: string
+  active: boolean
+  expires_at: string | null
+  last_used_at: string | null
+  created_at: string
+}
+
+type SafetyMember = {
+  id: number
+  name: string
+  relationship: string
+  face_path?: string
+}
+
+type Incident = {
+  id: number
+  kind: 'photo' | 'video' | 'attempt'
+  attempts: number
+  has_evidence: boolean
+  content_type: string
+  device_label: string
+  latitude: string
+  longitude: string
+  alarm_triggered: boolean
+  reviewed: boolean
+  created_at: string
+}
+
+type AccessLog = {
+  id: number
+  grant_id: number | null
+  actor: string
+  outcome: 'owner' | 'granted' | 'denied'
+  device_label: string
+  has_face: boolean
+  enrolled_face_path: string
+  actions: { at: string; page: string; action: string }[]
+  ended_at: string | null
+  created_at: string
+}
+
+export function DeviceGuard() {
+  const client = useQueryClient()
+  const guard = useQuery({ queryKey: ['guard'], queryFn: async () => (await api.get<GuardConfig>('/guard')).data })
+  const grants = useQuery({ queryKey: ['guard-grants'], queryFn: async () => (await api.get<AccessGrant[]>('/guard/grants')).data })
+  const incidents = useQuery({ queryKey: ['guard-incidents'], queryFn: async () => (await api.get<Incident[]>('/guard/incidents')).data, refetchInterval: 15000 })
+  const logs = useQuery({ queryKey: ['guard-logs'], queryFn: async () => (await api.get<AccessLog[]>('/guard/access-logs')).data, refetchInterval: 20000 })
+  const safetyCircle = useQuery({ queryKey: ['contacts'], queryFn: async () => (await api.get<SafetyMember[]>('/contacts')).data })
+
+  const [pinPassword, setPinPassword] = useState('')
+  const [ownerPin, setOwnerPin] = useState('')
+  const [duressPassword, setDuressPassword] = useState('')
+  const [duressPin, setDuressPin] = useState('')
+  const [disablePassword, setDisablePassword] = useState('')
+  const [anchorLabel, setAnchorLabel] = useState('Safe Anchor')
+  const [trackingGps, setTrackingGps] = useState(false)
+  const [draft, setDraft] = useState<GuardConfig | null>(null)
+  const [grantForm, setGrantForm] = useState({ name: '', relationship: '', pin: '', expires_hours: '', face_path: '' })
+  const [grantFaceFile, setGrantFaceFile] = useState<File | null>(null)
+  const [grantFacePreview, setGrantFacePreview] = useState<string | null>(null)
+  const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+  const [preview, setPreview] = useState<{ title: string; kind: 'photo' | 'video'; meta: string; url: string } | null>(null)
+
+  useEffect(() => {
+    if (guard.data) {
+      setDraft(guard.data)
+      if (guard.data.anchor_label) setAnchorLabel(guard.data.anchor_label)
+    }
+  }, [guard.data])
+
+  useEffect(() => {
+    return () => {
+      if (preview?.url) URL.revokeObjectURL(preview.url)
+    }
+  }, [preview])
+
+  const setPinMutation = useMutation({
+    mutationFn: () => api.post('/guard/pin', { password: pinPassword, pin: ownerPin }),
+    onSuccess: () => {
+      setPinPassword('')
+      setOwnerPin('')
+      setFeedback({ kind: 'ok', text: 'Owner PIN saved. You can now arm Device Guard.' })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+    },
+    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not save owner PIN.') }),
+  })
+
+  const setDuressMutation = useMutation({
+    mutationFn: () => api.post('/guard/duress-pin', { password: duressPassword, pin: duressPin }),
+    onSuccess: () => {
+      setDuressPassword('')
+      setDuressPin('')
+      setFeedback({ kind: 'ok', text: 'Duress Trap PIN armed. Entering it unlocks a silent decoy while sending GPS + camera evidence.' })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+    },
+    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not save Duress Trap PIN.') }),
+  })
+
+  const uploadOwnerFace = useMutation({
+    mutationFn: (file: File) => {
+      const fd = new FormData()
+      fd.append('file', file)
+      return api.post('/guard/owner-face', fd)
+    },
+    onSuccess: () => {
+      setFeedback({ kind: 'ok', text: 'Owner/Admin face identity locked. Accessed users cannot enroll this face.' })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+      void client.invalidateQueries({ queryKey: ['me'] })
+    },
+    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not save Owner/Admin face.') }),
+  })
+
+  const saveSettings = useMutation({
+    mutationFn: (next: GuardConfig & { password?: string }) =>
+      api.put('/guard/settings', {
+        enabled: next.enabled,
+        photo_after: next.photo_after,
+        video_after: next.video_after,
+        alarm_after: next.alarm_after,
+        video_seconds: next.video_seconds,
+        alarm_enabled: next.alarm_enabled,
+        email_alerts: next.email_alerts,
+        lock_on_open: next.lock_on_open,
+        lock_on_move: next.lock_on_move,
+        move_range_meters: next.move_range_meters,
+        password: next.password,
+      }),
+    onSuccess: () => {
+      setDisablePassword('')
+      setFeedback({ kind: 'ok', text: 'Device Guard protection rules updated.' })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+      void client.invalidateQueries({ queryKey: ['alerts'] })
+    },
+    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not update Device Guard settings.') }),
+  })
+
+  const setAnchor = () => {
+    setFeedback(null)
+    if (!('geolocation' in navigator)) {
+      setFeedback({ kind: 'err', text: 'GPS location is not supported on this browser or device.' })
+      return
+    }
+    setTrackingGps(true)
+    const savePos = (pos: GeolocationPosition) => {
+      void api
+        .post('/guard/anchor', {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy_meters: Math.round(pos.coords.accuracy || 0),
+          label: anchorLabel.trim() || 'Safe Anchor',
+        })
+        .then(() => {
+          setFeedback({
+            kind: 'ok',
+            text: `GPS Safe Anchor '${anchorLabel.trim() || 'Safe Anchor'}' saved (${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}, ±${Math.round(pos.coords.accuracy || 0)}m).`,
+          })
+          void client.invalidateQueries({ queryKey: ['guard'] })
+          void client.invalidateQueries({ queryKey: ['live-context'] })
+        })
+        .catch((err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not save anchor location.') }))
+        .finally(() => setTrackingGps(false))
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      savePos,
+      () => {
+        // Fallback to network/Wi-Fi accuracy if high-accuracy GPS times out on desktop
+        navigator.geolocation.getCurrentPosition(
+          savePos,
+          () => {
+            setTrackingGps(false)
+            setFeedback({ kind: 'err', text: 'Could not read GPS location. Allow Location permission in browser/device settings and retry.' })
+          },
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
+        )
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 },
+    )
+  }
+
+  const addGrant = useMutation({
+    mutationFn: async () => {
+      const { data } = await api.post<{ id: number; name: string }>('/guard/grants', {
+        name: grantForm.name.trim(),
+        relationship: grantForm.relationship.trim(),
+        pin: grantForm.pin.trim(),
+        expires_hours: grantForm.expires_hours ? Number(grantForm.expires_hours) : null,
+        face_path: grantForm.face_path || '',
+      })
+      if (grantFaceFile) {
+        const fd = new FormData()
+        fd.append('file', grantFaceFile)
+        await api.post(`/guard/grants/${data.id}/face`, fd)
+      }
+      return data
+    },
+    onSuccess: (data) => {
+      setGrantForm({ name: '', relationship: '', pin: '', expires_hours: '', face_path: '' })
+      setGrantFaceFile(null)
+      setGrantFacePreview(null)
+      setFeedback({ kind: 'ok', text: `Access granted to ${data.name}. Their live face and personal PIN are saved.` })
+      void client.invalidateQueries({ queryKey: ['guard-grants'] })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+      void client.invalidateQueries({ queryKey: ['alerts'] })
+    },
+    onError: (err) => {
+      setGrantFaceFile(null)
+      setGrantFacePreview(null)
+      setGrantForm((prev) => ({ ...prev, face_path: '' }))
+      setFeedback({ kind: 'err', text: apiError(err, 'Could not create access grant.') })
+    },
+  })
+
+  const handleGrantSubmit = () => {
+    setFeedback(null)
+    if (grantForm.name.trim().length < 2) {
+      setFeedback({ kind: 'err', text: 'Enter the person’s full name (at least 2 characters).' })
+      return
+    }
+    if (!/^\d{4,8}$/.test(grantForm.pin.trim())) {
+      setFeedback({ kind: 'err', text: 'Enter a 4 to 8 digit personal PIN for this person.' })
+      return
+    }
+    if (!grantFaceFile && !grantForm.face_path) {
+      setFeedback({ kind: 'err', text: 'Assign a live face photo (capture now or pick from Safety Circle) before granting access.' })
+      return
+    }
+    addGrant.mutate()
+  }
+
+  const revokeGrant = useMutation({
+    mutationFn: (id: number) => api.delete(`/guard/grants/${id}`),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['guard-grants'] })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+    },
+  })
+
+  const reviewIncident = useMutation({
+    mutationFn: (id: number) => api.post(`/guard/incidents/${id}/review`),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ['guard-incidents'] }),
+  })
+
+  const deleteIncident = useMutation({
+    mutationFn: (id: number) => api.delete(`/guard/incidents/${id}`),
+    onSuccess: () => void client.invalidateQueries({ queryKey: ['guard-incidents'] }),
+  })
+
+  const openEvidence = async (incident: Incident) => {
+    try {
+      const url = await fetchEvidenceBlobUrl(incident.id)
+      if (preview?.url) URL.revokeObjectURL(preview.url)
+      setPreview({
+        title: `${incident.kind === 'video' ? 'Intruder Short Video' : 'Intruder Photo'} — Attempt #${incident.attempts}`,
+        kind: incident.kind === 'video' ? 'video' : 'photo',
+        meta: `Captured ${new Date(incident.created_at).toLocaleString()} on ${incident.device_label || 'device'}${
+          incident.latitude ? ` · GPS ${incident.latitude}, ${incident.longitude}` : ''
+        }`,
+        url,
+      })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: apiError(err, 'Could not load evidence file.') })
+    }
+  }
+
+  const openLogFace = async (log: AccessLog) => {
+    try {
+      const url = await fetchAccessLogFaceBlobUrl(log.id)
+      if (preview?.url) URL.revokeObjectURL(preview.url)
+      setPreview({
+        title: `Live Unlock Face — ${log.actor}`,
+        kind: 'photo',
+        meta: `Captured at unlock on ${new Date(log.created_at).toLocaleString()} (${log.device_label || 'device'})`,
+        url,
+      })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: apiError(err, 'Could not load unlock face snapshot.') })
+    }
+  }
+
+  if (!draft) return <p className="text-slate-400">Loading Device Guard...</p>
+
+  const turningOff = Boolean(guard.data?.enabled && !draft.enabled)
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold text-cyan">INTRUDER PROTECTION</p>
+          <h1 className="mt-1 text-3xl font-semibold">Device Guard &amp; Access Control</h1>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-400">
+            Only you and people you explicitly grant a PIN can unlock this device. Repeated unauthorised attempts capture a front-camera photo, record a short video, sound a siren alarm, and email both you and the administrator.
+          </p>
+        </div>
+        {draft.configured && (
+          <button
+            type="button"
+            onClick={() => {
+              sessionStorage.removeItem('sentinel_guard_unlocked')
+              window.dispatchEvent(new Event('sentinel:lock-now'))
+            }}
+            className="flex items-center gap-2 rounded-md bg-cyan px-4 py-2.5 text-sm font-semibold text-ink shadow-glow"
+          >
+            <Lock size={16} /> Lock &amp; Test Guard Now
+          </button>
+        )}
+      </header>
+
+      {feedback && (
+        <div
+          className={`flex items-start justify-between gap-3 rounded-lg border p-3.5 text-sm ${
+            feedback.kind === 'ok' ? 'border-lime/40 bg-lime/10 text-lime' : 'border-coral/40 bg-coral/10 text-coral'
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            {feedback.kind === 'ok' ? <CheckCircle2 size={17} /> : <AlertCircle size={17} />}
+            {feedback.text}
+          </span>
+          <button type="button" onClick={() => setFeedback(null)} className="opacity-70 hover:opacity-100">
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
+      {/* Owner PIN + Escalation Rules */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        <section className="glass rounded-xl p-5">
+          <div className="flex items-center gap-2">
+            <KeyRound className="text-cyan" size={19} />
+            <h2 className="font-semibold">{draft.configured ? 'Change Owner PIN' : 'Step 1: Set Owner PIN'}</h2>
+          </div>
+          <p className="mt-1.5 text-xs leading-5 text-slate-400">
+            Your 4–8 digit owner PIN unlocks the device and silences the intruder alarm. Your account password is required to change it.
+          </p>
+          <div className="mt-4 space-y-3">
+            <input
+              type="password"
+              placeholder="Account password"
+              value={pinPassword}
+              onChange={(e) => setPinPassword(e.target.value)}
+            />
+            <input
+              inputMode="numeric"
+              maxLength={8}
+              placeholder="New owner PIN (4–8 digits)"
+              value={ownerPin}
+              onChange={(e) => setOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+            />
+            <button
+              type="button"
+              disabled={!pinPassword || ownerPin.length < 4 || setPinMutation.isPending}
+              onClick={() => setPinMutation.mutate()}
+              className="rounded-md bg-cyan px-4 py-2 text-sm font-semibold text-ink disabled:opacity-50"
+            >
+              {setPinMutation.isPending ? 'Saving...' : draft.configured ? 'Update Owner PIN' : 'Save Owner PIN'}
+            </button>
+
+            <div className="mt-4 border-t border-white/10 pt-4">
+              <p className="text-xs font-semibold text-slate-300">OWNER / ADMIN FACE IDENTITY</p>
+              <p className="mt-0.5 mb-2.5 text-[11px] text-slate-400">
+                Enroll your Admin face so no accessed user can ever register your face on their grant.
+              </p>
+              <FaceCapture
+                previewUrl={draft.owner_face_path ? `${API_ORIGIN}${draft.owner_face_path}` : null}
+                onCapture={(file) => uploadOwnerFace.mutate(file)}
+                label="Enroll Owner/Admin face"
+              />
+            </div>
+
+            <div className="mt-4 border-t border-white/10 pt-4">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-semibold text-lime">NEW: DURESS TRAP PIN (SILENT BEACON)</p>
+                {draft.duress_configured && (
+                  <span className="rounded-full bg-lime/15 px-2 py-0.5 text-[10px] font-semibold text-lime">ACTIVE</span>
+                )}
+              </div>
+              <p className="mt-1 text-[11px] leading-4 text-slate-400">
+                If coerced to unlock, entering this separate PIN opens a silent decoy screen with no alarm while emailing live GPS + front-camera photo to Admins.
+              </p>
+              <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
+                <input
+                  type="password"
+                  placeholder="Account password"
+                  value={duressPassword}
+                  onChange={(e) => setDuressPassword(e.target.value)}
+                />
+                <input
+                  inputMode="numeric"
+                  maxLength={8}
+                  placeholder="Duress PIN (4–8 digits)"
+                  value={duressPin}
+                  onChange={(e) => setDuressPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                />
+                <button
+                  type="button"
+                  disabled={!duressPassword || duressPin.length < 4 || setDuressMutation.isPending}
+                  onClick={() => setDuressMutation.mutate()}
+                  className="rounded-md border border-lime/50 bg-lime/10 px-3 py-2 text-xs font-semibold text-lime disabled:opacity-50"
+                >
+                  {setDuressMutation.isPending ? 'Saving...' : 'Save Duress PIN'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="glass rounded-xl p-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <ShieldCheck className={draft.enabled ? 'text-lime' : 'text-slate-400'} size={19} />
+              <h2 className="font-semibold">Escalation &amp; Alarm Rules</h2>
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                draft.enabled ? 'bg-lime/15 text-lime' : 'bg-white/10 text-slate-400'
+              }`}
+            >
+              {draft.enabled ? 'ARMED' : 'DISARMED'}
+            </span>
+          </div>
+
+          <div className="mt-4 space-y-3 text-sm">
+            <label className="flex items-center justify-between rounded-md bg-white/[.04] p-3">
+              <span>Arm Device Guard</span>
+              <input
+                type="checkbox"
+                className="h-4 w-4"
+                checked={draft.enabled}
+                onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })}
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <label className="block text-slate-300">
+                Photo after wrong PINs
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  className="mt-1"
+                  value={draft.photo_after}
+                  onChange={(e) => setDraft({ ...draft, photo_after: Number(e.target.value) })}
+                />
+              </label>
+              <label className="block text-slate-300">
+                Video after wrong PINs
+                <input
+                  type="number"
+                  min={1}
+                  max={15}
+                  className="mt-1"
+                  value={draft.video_after}
+                  onChange={(e) => setDraft({ ...draft, video_after: Number(e.target.value) })}
+                />
+              </label>
+              <label className="block text-slate-300">
+                Alarm after wrong PINs
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  className="mt-1"
+                  value={draft.alarm_after}
+                  onChange={(e) => setDraft({ ...draft, alarm_after: Number(e.target.value) })}
+                />
+              </label>
+              <label className="block text-slate-300">
+                Video length (seconds)
+                <input
+                  type="number"
+                  min={3}
+                  max={20}
+                  className="mt-1"
+                  value={draft.video_seconds}
+                  onChange={(e) => setDraft({ ...draft, video_seconds: Number(e.target.value) })}
+                />
+              </label>
+            </div>
+
+            <div className="grid gap-2 sm:grid-cols-3 text-xs">
+              <label className="flex items-center justify-between gap-2 rounded-md bg-white/[.04] p-2.5">
+                <span>Siren alarm</span>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={draft.alarm_enabled}
+                  onChange={(e) => setDraft({ ...draft, alarm_enabled: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-md bg-white/[.04] p-2.5">
+                <span>Email alerts</span>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={draft.email_alerts}
+                  onChange={(e) => setDraft({ ...draft, email_alerts: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-md bg-white/[.04] p-2.5">
+                <span>Lock on open</span>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4"
+                  checked={draft.lock_on_open}
+                  onChange={(e) => setDraft({ ...draft, lock_on_open: e.target.checked })}
+                />
+              </label>
+            </div>
+
+            <div className="rounded-lg border border-cyan/25 bg-cyan/5 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs font-medium text-slate-200">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4"
+                    checked={draft.lock_on_move}
+                    onChange={(e) => setDraft({ ...draft, lock_on_move: e.target.checked })}
+                  />
+                  Lock device if moved to another place
+                </label>
+                <div className="flex items-center gap-1.5 text-xs">
+                  <span className="text-slate-400">Range (m):</span>
+                  <input
+                    type="number"
+                    min={25}
+                    max={50000}
+                    className="w-24"
+                    value={draft.move_range_meters}
+                    onChange={(e) => setDraft({ ...draft, move_range_meters: Number(e.target.value) })}
+                  />
+                </div>
+              </div>
+              <div className="space-y-2 text-[11px] text-slate-400">
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    placeholder="Location label (e.g. Home, Office)"
+                    value={anchorLabel}
+                    onChange={(e) => setAnchorLabel(e.target.value)}
+                    className="max-w-[200px] py-1.5 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={trackingGps}
+                    onClick={setAnchor}
+                    className="rounded border border-cyan/40 bg-cyan/10 px-3 py-1.5 font-semibold text-cyan hover:bg-cyan/20 disabled:opacity-50"
+                  >
+                    {trackingGps ? 'Reading GPS...' : 'Track GPS & Save Anchor'}
+                  </button>
+                </div>
+                {draft.anchor_lat && draft.anchor_lon ? (
+                  <p className="text-lime">
+                    Saved <strong>{draft.anchor_label || 'Safe Anchor'}</strong>: {Number(draft.anchor_lat).toFixed(5)}, {Number(draft.anchor_lon).toFixed(5)}
+                    {draft.anchor_accuracy ? ` (±${draft.anchor_accuracy}m)` : ''}{' '}
+                    <a
+                      href={`https://maps.google.com/?q=${draft.anchor_lat},${draft.anchor_lon}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-cyan underline"
+                    >
+                      View on Map
+                    </a>
+                  </p>
+                ) : (
+                  <p>No GPS anchor saved yet — click Track GPS &amp; Save Anchor to lock this device to your current location.</p>
+                )}
+              </div>
+            </div>
+
+            {turningOff && (
+              <input
+                type="password"
+                placeholder="Enter account password to disarm Device Guard"
+                value={disablePassword}
+                onChange={(e) => setDisablePassword(e.target.value)}
+              />
+            )}
+
+            <button
+              type="button"
+              disabled={saveSettings.isPending || (turningOff && !disablePassword)}
+              onClick={() => saveSettings.mutate({ ...draft, password: disablePassword || undefined })}
+              className="rounded-md bg-lime px-4 py-2 text-sm font-semibold text-ink disabled:opacity-50"
+            >
+              {saveSettings.isPending ? 'Saving...' : 'Save Guard Rules'}
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Authorised People (Access Grants) */}
+      <section className="glass rounded-xl p-5">
+        <div className="flex items-center gap-2">
+          <UserCheck className="text-cyan" size={19} />
+          <h2 className="font-semibold">Authorised People (Device Access Grants)</h2>
+        </div>
+        <p className="mt-1 text-xs text-slate-400">
+          Assign a live face and personal PIN to anyone allowed to use your device. When they unlock, SentinelAI captures their face and logs every screen they open.
+        </p>
+
+        {safetyCircle.data && safetyCircle.data.length > 0 && (
+          <div className="mt-4">
+            <p className="text-[11px] font-semibold text-slate-400">QUICK-FILL FROM SAFETY CIRCLE</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {safetyCircle.data.map((member) => (
+                <button
+                  key={member.id}
+                  type="button"
+                  onClick={() => {
+                    setGrantForm((prev) => ({
+                      ...prev,
+                      name: member.name,
+                      relationship: member.relationship,
+                      face_path: member.face_path || '',
+                    }))
+                    setGrantFaceFile(null)
+                    setGrantFacePreview(member.face_path ? `${API_ORIGIN}${member.face_path}` : null)
+                  }}
+                  className="flex items-center gap-2 rounded-full border border-cyan/35 bg-cyan/10 px-3 py-1 text-xs text-cyan hover:bg-cyan/20"
+                >
+                  {member.face_path && (
+                    <img src={`${API_ORIGIN}${member.face_path}`} alt={member.name} className="h-5 w-5 rounded-full object-cover" />
+                  )}
+                  <span>{member.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+          <input
+            placeholder="Person's name"
+            value={grantForm.name}
+            onChange={(e) => setGrantForm({ ...grantForm, name: e.target.value })}
+          />
+          <input
+            placeholder="Relationship (e.g. Family)"
+            value={grantForm.relationship}
+            onChange={(e) => setGrantForm({ ...grantForm, relationship: e.target.value })}
+          />
+          <input
+            inputMode="numeric"
+            maxLength={8}
+            placeholder="Personal PIN (4–8 digits)"
+            value={grantForm.pin}
+            onChange={(e) => setGrantForm({ ...grantForm, pin: e.target.value.replace(/\D/g, '').slice(0, 8) })}
+          />
+          <input
+            type="number"
+            min={1}
+            placeholder="Expires in hours (optional)"
+            value={grantForm.expires_hours}
+            onChange={(e) => setGrantForm({ ...grantForm, expires_hours: e.target.value })}
+          />
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg bg-white/[.03] p-3">
+          <FaceCapture
+            previewUrl={grantFacePreview}
+            onCapture={(file, url) => {
+              setGrantFaceFile(file)
+              setGrantFacePreview(url)
+              setGrantForm((prev) => ({ ...prev, face_path: '' }))
+            }}
+            label="Capture live face"
+          />
+          <button
+            type="button"
+            disabled={addGrant.isPending}
+            onClick={handleGrantSubmit}
+            className="flex items-center justify-center gap-1.5 rounded-md bg-cyan px-4 py-2.5 text-sm font-semibold text-ink disabled:opacity-50"
+          >
+            <Plus size={16} /> {addGrant.isPending ? 'Granting access...' : 'Grant Access'}
+          </button>
+        </div>
+
+        <div className="mt-4 grid gap-2.5 md:grid-cols-2">
+          {grants.data?.length ? (
+            grants.data.map((g) => (
+              <div key={g.id} className="flex items-center justify-between gap-3 rounded-lg bg-white/[.04] p-3.5">
+                <div className="flex items-center gap-3">
+                  {g.face_path ? (
+                    <img src={`${API_ORIGIN}${g.face_path}`} alt={g.name} className="h-11 w-11 shrink-0 rounded-full border border-lime/50 object-cover" />
+                  ) : (
+                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10 text-slate-300">
+                      <UserCheck size={18} />
+                    </span>
+                  )}
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <p className="font-medium">{g.name}</p>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${g.active ? 'bg-lime/15 text-lime' : 'bg-white/10 text-slate-500'}`}>
+                        {g.active ? 'ACTIVE' : 'REVOKED'}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-400">
+                      {g.relationship || 'Guest'} · {g.last_used_at ? `Last used ${new Date(g.last_used_at).toLocaleString()}` : 'Never used'}
+                      {g.expires_at ? ` · Expires ${new Date(g.expires_at).toLocaleString()}` : ''}
+                    </p>
+                  </div>
+                </div>
+                {g.active && (
+                  <button
+                    type="button"
+                    onClick={() => revokeGrant.mutate(g.id)}
+                    className="rounded-md border border-coral/40 px-2.5 py-1.5 text-xs text-coral hover:bg-coral/10"
+                  >
+                    Revoke
+                  </button>
+                )}
+              </div>
+            ))
+          ) : (
+            <p className="text-sm text-slate-500">No one else has access yet — only your owner PIN can unlock this device.</p>
+          )}
+        </div>
+      </section>
+
+      {/* Intruder Evidence Gallery */}
+      <section className="glass rounded-xl p-5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <ShieldAlert className="text-coral" size={19} />
+            <h2 className="font-semibold">Captured Intruder Evidence</h2>
+          </div>
+          <span className="text-xs text-slate-400">{incidents.data?.length ?? 0} record(s)</span>
+        </div>
+
+        <div className="mt-4 space-y-3">
+          {incidents.data?.length ? (
+            incidents.data.map((inc) => (
+              <article key={inc.id} className={`flex flex-wrap items-center justify-between gap-4 rounded-lg bg-white/[.04] p-4 ${inc.reviewed ? 'opacity-65' : ''}`}>
+                <div className="flex items-start gap-3">
+                  <span className="mt-0.5 grid h-10 w-10 place-items-center rounded-lg bg-coral/15 text-coral">
+                    {inc.kind === 'video' ? <Video size={19} /> : <Camera size={19} />}
+                  </span>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-semibold">
+                        {inc.kind === 'video' ? 'Intruder Short Video' : 'Intruder Photo Snapshot'}
+                      </p>
+                      <span className="rounded-full bg-coral/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-coral">
+                        {inc.attempts} failed attempts
+                      </span>
+                      {inc.alarm_triggered && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-lime/15 px-2 py-0.5 text-[10px] font-semibold text-lime">
+                          <Volume2 size={11} /> Alarm triggered
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-400">
+                      {inc.device_label || 'Device'} · {new Date(inc.created_at).toLocaleString()}
+                      {inc.latitude && inc.longitude ? ` · GPS ${Number(inc.latitude).toFixed(4)}, ${Number(inc.longitude).toFixed(4)}` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {inc.has_evidence && (
+                    <button
+                      type="button"
+                      onClick={() => void openEvidence(inc)}
+                      className="flex items-center gap-1.5 rounded-md bg-cyan px-3 py-1.5 text-xs font-semibold text-ink"
+                    >
+                      <Eye size={14} /> View {inc.kind}
+                    </button>
+                  )}
+                  {!inc.reviewed && (
+                    <button
+                      type="button"
+                      onClick={() => reviewIncident.mutate(inc.id)}
+                      className="rounded-md border border-lime/40 px-2.5 py-1.5 text-xs text-lime"
+                    >
+                      Mark reviewed
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Delete incident"
+                    onClick={() => deleteIncident.mutate(inc.id)}
+                    className="p-1.5 text-coral hover:bg-coral/10 rounded"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+              </article>
+            ))
+          ) : (
+            <p className="text-sm text-slate-500">No intruder photos or videos have been recorded yet.</p>
+          )}
+        </div>
+      </section>
+
+      {/* Access & Activity Audit Log */}
+      <section className="glass rounded-xl p-5">
+        <h2 className="font-semibold">Recent Unlock &amp; Granted Activity Log</h2>
+        <p className="mt-1 text-xs text-slate-400">
+          Records who unlocked the device, their live face snapshot, and every screen or action they performed while granted access.
+        </p>
+        <div className="mt-4 space-y-3">
+          {logs.data?.length ? (
+            logs.data.slice(0, 15).map((log) => (
+              <div key={log.id} className="rounded-lg bg-white/[.03] p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    {log.enrolled_face_path && (
+                      <img src={`${API_ORIGIN}${log.enrolled_face_path}`} alt={log.actor} className="h-8 w-8 rounded-full border border-cyan/50 object-cover" />
+                    )}
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        log.outcome === 'denied' ? 'bg-coral' : log.outcome === 'granted' ? 'bg-cyan' : 'bg-lime'
+                      }`}
+                    />
+                    <span className="font-semibold text-white">{log.actor}</span>
+                    <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] uppercase text-slate-300">{log.outcome}</span>
+                    <span className="text-slate-400">· {log.device_label}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {log.has_face && (
+                      <button
+                        type="button"
+                        onClick={() => void openLogFace(log)}
+                        className="flex items-center gap-1 rounded border border-cyan/40 px-2 py-1 text-[11px] font-medium text-cyan hover:bg-cyan/10"
+                      >
+                        <Camera size={12} /> View unlock face
+                      </button>
+                    )}
+                    <time className="text-slate-500">{new Date(log.created_at).toLocaleString()}</time>
+                  </div>
+                </div>
+                {log.actions && log.actions.length > 0 && (
+                  <div className="mt-2.5 space-y-1 border-l border-cyan/30 pl-3 text-[11px] text-slate-300">
+                    {log.actions.map((act, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2">
+                        <span>{act.action}</span>
+                        <time className="text-slate-500">{new Date(act.at).toLocaleTimeString()}</time>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))
+          ) : (
+            <p className="text-sm text-slate-500">No unlock activity recorded yet.</p>
+          )}
+        </div>
+      </section>
+
+      {/* Evidence Preview Modal */}
+      {preview && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-5">
+          <div className="glass w-full max-w-xl rounded-xl p-5">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold">{preview.title}</h3>
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(preview.url)
+                  setPreview(null)
+                }}
+                className="rounded p-1 text-slate-400 hover:text-white"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mt-4 overflow-hidden rounded-lg bg-black">
+              {preview.kind === 'video' ? (
+                <video src={preview.url} controls autoPlay className="max-h-[420px] w-full" />
+              ) : (
+                <img src={preview.url} alt={preview.title} className="max-h-[420px] w-full object-contain" />
+              )}
+            </div>
+            <p className="mt-3 text-xs text-slate-400">{preview.meta}</p>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,42 @@
+name: Web E2E & GitHub Pages Deploy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build-test-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build frontend
+        working-directory: frontend
+        run: npm ci && npm run build
+      - name: Start Vite preview fallback
+        working-directory: frontend
+        run: |
+          npx vite preview --port 5173 --host 127.0.0.1 &
+          sleep 4
+          curl -sf http://127.0.0.1:5173/ >/dev/null
+          echo "TEST_BASE_URL=http://127.0.0.1:5173" >> "$GITHUB_ENV"
+      - name: Run 1,100 Web E2E tests
+        run: |
+          npm install --prefix e2e mocha exceljs
+          NODE_PATH=e2e/node_modules npx --prefix e2e mocha e2e/tests/mega_web_1100.test.js --reporter e2e/utils/excelReporter.js
+      - name: Bundle HTML reports into dist
+        run: |
+          mkdir -p frontend/dist/reports/latest "frontend/dist/reports/history/build-${{ github.run_number }}"
+          cp Test_Results/HTML/execution-report.html frontend/dist/reports/latest/execution-report.html
+          cp Test_Results/HTML/execution-report.html "frontend/dist/reports/history/build-${{ github.run_number }}/execution-report.html"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: frontend/dist
+      - uses: actions/deploy-pages@v4

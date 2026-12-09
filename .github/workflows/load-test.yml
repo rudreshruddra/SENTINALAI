@@ -1,0 +1,33 @@
+name: Baseline Load Test (100 VUs / 1m)
+on:
+  push:
+    paths: ['backend/**']
+  workflow_dispatch:
+
+jobs:
+  load-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: grafana/setup-k6-action@v1
+      - name: Start FastAPI backend
+        working-directory: backend
+        run: |
+          pip install -r requirements.txt
+          uvicorn app.main:app --host 127.0.0.1 --port 8001 &
+          for _ in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+      - name: Run k6 baseline load test
+        env:
+          BACKEND_URL: http://127.0.0.1:8001
+        run: k6 run --summary-export=summary.json backend/scripts/load-test.js
+      - name: Publish metrics summary
+        run: node backend/scripts/parseK6Summary.js summary.json

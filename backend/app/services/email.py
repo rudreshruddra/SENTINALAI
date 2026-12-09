@@ -1,0 +1,83 @@
+import html
+import logging
+import smtplib
+import ssl
+from datetime import datetime, timezone
+from email.message import EmailMessage
+from pathlib import Path
+from app.core.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+def _layout(title: str, body_html: str) -> str:
+    return f"""<!doctype html><html><body style="margin:0;background:#090403;font-family:Inter,Segoe UI,Arial,sans-serif;color:#fff6ef">
+<table width="100%" cellpadding="0" cellspacing="0" style="background:#090403;padding:32px 12px"><tr><td align="center">
+<table width="560" cellpadding="0" cellspacing="0" style="max-width:560px;background:#1a0c06;border:1px solid rgba(255,166,92,.25);border-radius:14px;overflow:hidden">
+<tr><td style="padding:22px 28px;border-bottom:1px solid rgba(255,166,92,.2)"><span style="display:inline-block;background:#ff6b00;color:#090403;font-weight:700;border-radius:8px;padding:4px 9px">&#x1F6E1;</span>
+<span style="font-weight:700;font-size:17px;margin-left:8px">Sentinel<span style="color:#ff6b00">AI</span></span></td></tr>
+<tr><td style="padding:28px"><h1 style="margin:0 0 14px;font-size:21px;color:#fff6ef">{html.escape(title)}</h1>{body_html}</td></tr>
+<tr><td style="padding:18px 28px;border-top:1px solid rgba(255,166,92,.2);font-size:12px;color:#a79a92">This is an automated security message from SentinelAI. Never share one-time codes with anyone, including SentinelAI staff.</td></tr>
+</table></td></tr></table></body></html>"""
+
+
+def _paragraph(text: str) -> str:
+    return f'<p style="margin:0 0 14px;line-height:1.6;color:#d8cbc2">{html.escape(text)}</p>'
+
+
+def code_email(title: str, intro: str, code: str, minutes: int) -> tuple[str, str]:
+    body = _paragraph(intro) + (
+        f'<div style="margin:18px 0;padding:16px;text-align:center;background:#090403;border:1px solid #ff6b00;border-radius:10px;'
+        f'font-size:32px;letter-spacing:10px;font-weight:700;color:#ffc400">{html.escape(code)}</div>'
+    ) + _paragraph(f"This code expires in {minutes} minutes. If you did not request it, you can ignore this email; your account remains unchanged.")
+    text = f"{title}\n\n{intro}\n\nYour code: {code}\n\nThis code expires in {minutes} minutes."
+    return _layout(title, body), text
+
+
+def alert_email(title: str, lines: list[str], action: str | None = None) -> tuple[str, str]:
+    body = "".join(_paragraph(line) for line in lines)
+    if action:
+        body += f'<p style="margin:18px 0 0;padding:12px 14px;background:rgba(255,61,31,.12);border-left:3px solid #ff3d1f;color:#fff6ef">{html.escape(action)}</p>'
+    text = title + "\n\n" + "\n".join(lines) + (f"\n\n{action}" if action else "")
+    return _layout(title, body), text
+
+
+def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str,
+               attachments: list[tuple[str, bytes, str]] | None = None) -> bool:
+    """Send an email. Returns True when delivered over SMTP, False when written to the local outbox."""
+    settings = get_settings()
+    recipients = sorted({address.strip() for address in ([to] if isinstance(to, str) else to) if address and address.strip()})
+    if not recipients:
+        return False
+    message = EmailMessage()
+    message["Subject"] = f"[{settings.app_name}] {subject}"
+    message["From"] = settings.smtp_from or f"{settings.app_name} <no-reply@sentinelai.local>"
+    message["To"] = ", ".join(recipients)
+    message.set_content(text_body)
+    message.add_alternative(html_body, subtype="html")
+    for filename, data, content_type in attachments or []:
+        maintype, _, subtype = content_type.partition("/")
+        message.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=filename)
+
+    if settings.smtp_configured:
+        try:
+            if settings.smtp_use_ssl or settings.smtp_port == 465:
+                with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, context=ssl.create_default_context(), timeout=20) as client:
+                    if settings.smtp_user: client.login(settings.smtp_user, settings.smtp_password)
+                    client.send_message(message)
+            else:
+                with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as client:
+                    client.starttls(context=ssl.create_default_context())
+                    if settings.smtp_user: client.login(settings.smtp_user, settings.smtp_password)
+                    client.send_message(message)
+            logger.info("Email '%s' sent to %s", subject, recipients)
+            return True
+        except Exception as error:  # delivery problems must never break the API request
+            logger.error("SMTP delivery failed for '%s': %s", subject, error)
+
+    outbox = Path(settings.outbox_dir)
+    outbox.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    (outbox / f"{stamp}.eml").write_bytes(bytes(message))
+    logger.warning("SMTP not configured/failed: email '%s' for %s saved to %s", subject, recipients, outbox)
+    return False

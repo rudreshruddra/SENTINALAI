@@ -13,6 +13,94 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255))
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    token_version: Mapped[int] = mapped_column(Integer, default=0)
+    last_login_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+
+class EmailCode(Base):
+    """One-time 6-digit codes for email verification and password reset (stored hashed)."""
+    __tablename__ = "email_codes"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    purpose: Mapped[str] = mapped_column(String(20))
+    code_hash: Mapped[str] = mapped_column(String(255))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+class GuardSettings(Base):
+    """Device Guard: owner PIN and escalation thresholds for unauthorised access attempts."""
+    __tablename__ = "guard_settings"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    pin_hash: Mapped[str] = mapped_column(String(255), default="")
+    photo_after: Mapped[int] = mapped_column(Integer, default=2)
+    video_after: Mapped[int] = mapped_column(Integer, default=3)
+    alarm_after: Mapped[int] = mapped_column(Integer, default=4)
+    video_seconds: Mapped[int] = mapped_column(Integer, default=6)
+    alarm_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    email_alerts: Mapped[bool] = mapped_column(Boolean, default=True)
+    lock_on_open: Mapped[bool] = mapped_column(Boolean, default=True)
+    lock_on_move: Mapped[bool] = mapped_column(Boolean, default=True)
+    move_range_meters: Mapped[int] = mapped_column(Integer, default=200)
+    anchor_lat: Mapped[str] = mapped_column(String(32), default="")
+    anchor_lon: Mapped[str] = mapped_column(String(32), default="")
+    anchor_accuracy: Mapped[int] = mapped_column(Integer, default=0)
+    anchor_label: Mapped[str] = mapped_column(String(120), default="")
+    anchor_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    duress_pin_hash: Mapped[str] = mapped_column(String(255), default="")
+    owner_face_path: Mapped[str] = mapped_column(String(255), default="")
+    failed_streak: Mapped[int] = mapped_column(Integer, default=0)
+    last_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+class AccessGrant(Base):
+    """A person the owner has explicitly allowed to use the device, each with a personal PIN."""
+    __tablename__ = "access_grants"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(120))
+    relationship: Mapped[str] = mapped_column(String(80), default="")
+    pin_hash: Mapped[str] = mapped_column(String(255))
+    face_path: Mapped[str] = mapped_column(String(255), default="")
+    face_signature: Mapped[str] = mapped_column(Text, default="")
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+class AccessLog(Base):
+    __tablename__ = "access_logs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    grant_id: Mapped[int] = mapped_column(Integer, nullable=True)
+    actor: Mapped[str] = mapped_column(String(120))
+    outcome: Mapped[str] = mapped_column(String(20))  # owner | granted | denied
+    device_label: Mapped[str] = mapped_column(String(160), default="")
+    face_file: Mapped[str] = mapped_column(String(255), default="")
+    actions_json: Mapped[str] = mapped_column(Text, default="[]")
+    ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+class IntrusionIncident(Base):
+    __tablename__ = "intrusion_incidents"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # photo | video | attempt
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    evidence_file: Mapped[str] = mapped_column(String(255), default="")
+    content_type: Mapped[str] = mapped_column(String(60), default="")
+    device_label: Mapped[str] = mapped_column(String(160), default="")
+    latitude: Mapped[str] = mapped_column(String(32), default="")
+    longitude: Mapped[str] = mapped_column(String(32), default="")
+    alarm_triggered: Mapped[bool] = mapped_column(Boolean, default=False)
+    reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 class Device(Base):
     __tablename__ = "devices"
@@ -38,8 +126,10 @@ class TrustedContact(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     name: Mapped[str] = mapped_column(String(120))
-    phone: Mapped[str] = mapped_column(String(40))
+    phone: Mapped[str] = mapped_column(String(40), default="")
     relationship: Mapped[str] = mapped_column(String(80))
+    face_path: Mapped[str] = mapped_column(String(255), default="")
+    face_signature: Mapped[str] = mapped_column(Text, default="")
 
 class UserProfile(Base):
     __tablename__ = "user_profiles"
@@ -48,6 +138,7 @@ class UserProfile(Base):
     phone: Mapped[str] = mapped_column(String(40), default="")
     location_label: Mapped[str] = mapped_column(String(120), default="")
     avatar_path: Mapped[str] = mapped_column(String(255), default="")
+    face_signature: Mapped[str] = mapped_column(Text, default="")
     emergency_mode: Mapped[bool] = mapped_column(Boolean, default=False)
 
 class NotificationPreference(Base):
@@ -58,6 +149,7 @@ class NotificationPreference(Base):
     email_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     sms_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     weekly_summary: Mapped[bool] = mapped_column(Boolean, default=True)
+    lockdown_on_security_error: Mapped[bool] = mapped_column(Boolean, default=True)
 
 class Geofence(Base):
     __tablename__ = "geofences"

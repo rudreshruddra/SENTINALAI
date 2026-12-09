@@ -1,29 +1,73 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, Camera, Plus, Save, Shield, Trash2, X } from 'lucide-react'
+import { AlertCircle, Camera, CheckCircle2, KeyRound, LogOut, Plus, Save, Shield, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api } from '../lib/api'
+import { createPortal } from 'react-dom'
+import { useNavigate } from 'react-router-dom'
+import { API_ORIGIN, api, apiError, clearSession, saveSession, type SessionUser } from '../lib/api'
 
 type Profile = { full_name:string; email:string; phone:string; location_label:string; avatar_path:string; emergency_mode:boolean }
-type Preferences = { push_enabled:boolean; email_enabled:boolean; sms_enabled:boolean; weekly_summary:boolean }
+type Preferences = { push_enabled:boolean; email_enabled:boolean; sms_enabled:boolean; weekly_summary:boolean; lockdown_on_security_error:boolean }
 type Device = { id:number; name:string; platform:string; status:string }
-const apiOrigin = (import.meta.env.VITE_API_URL ?? 'http://localhost:8001/api/v1').replace('/api/v1', '')
+const apiOrigin = API_ORIGIN
 
 export function Settings() {
   const client = useQueryClient()
+  const navigate = useNavigate()
+  const [pwForm, setPwForm] = useState({ current_password: '', new_password: '' })
+  const [pwStatus, setPwStatus] = useState<{ ok: boolean; text: string } | null>(null)
+  const changePw = useMutation({
+    mutationFn: () => api.post<{ access_token: string; user: SessionUser }>('/auth/change-password', pwForm),
+    onSuccess: ({ data }) => {
+      saveSession(data.access_token, data.user)
+      setPwForm({ current_password: '', new_password: '' })
+      setPwStatus({ ok: true, text: 'Password updated. All other sessions were signed out.' })
+    },
+    onError: (err) => setPwStatus({ ok: false, text: apiError(err, 'Could not change password.') }),
+  })
+  const logoutAll = useMutation({
+    mutationFn: () => api.post('/auth/logout-all'),
+    onSuccess: () => {
+      clearSession()
+      client.clear()
+      navigate('/login', { replace: true })
+    },
+  })
   const me = useQuery({ queryKey:['me'], queryFn:async () => (await api.get<Profile>('/me')).data })
   const preferences = useQuery({ queryKey:['prefs'], queryFn:async () => (await api.get<Preferences>('/preferences/notifications')).data })
   const devices = useQuery({ queryKey:['devices'], queryFn:async () => (await api.get<Device[]>('/devices')).data })
   const [profile, setProfile] = useState<Profile | null>(null)
   const [device, setDevice] = useState({name:'',platform:'Android'})
+  const [profileSaved, setProfileSaved] = useState(false)
+  const [profileErr, setProfileErr] = useState('')
+  const [avatarSaved, setAvatarSaved] = useState(false)
   useEffect(() => { if (me.data) setProfile(me.data) }, [me.data])
-  const profileSave = useMutation({ mutationFn:() => api.put('/me', profile), onSuccess:() => client.invalidateQueries({queryKey:['me']}) })
+  const profileSave = useMutation({
+    mutationFn: () => api.put('/me', profile),
+    onSuccess: () => {
+      setProfileErr('')
+      setProfileSaved(true)
+      void client.invalidateQueries({ queryKey: ['me'] })
+      window.setTimeout(() => setProfileSaved(false), 3500)
+    },
+    onError: (err) => {
+      setProfileSaved(false)
+      setProfileErr(apiError(err, 'Could not save profile.'))
+    },
+  })
   const preferenceSave = useMutation({ mutationFn:(next:Preferences) => api.put('/preferences/notifications', next), onSuccess:() => client.invalidateQueries({queryKey:['prefs']}) })
   const deviceAdd = useMutation({ mutationFn:() => api.post('/devices', device), onSuccess:() => { client.invalidateQueries({queryKey:['devices']}); setDevice({name:'',platform:'Android'}) } })
   const deviceRemove = useMutation({ mutationFn:(id:number) => api.delete(`/devices/${id}`), onSuccess:() => client.invalidateQueries({queryKey:['devices']}) })
-  const avatarUpload = useMutation({ mutationFn:(file:File) => { const form = new FormData(); form.append('file', file); return api.post('/me/avatar', form) }, onSuccess:() => client.invalidateQueries({queryKey:['me']}) })
+  const avatarUpload = useMutation({
+    mutationFn:(file:File) => { const form = new FormData(); form.append('file', file); return api.post('/me/avatar', form) },
+    onSuccess:() => {
+      setAvatarSaved(true)
+      void client.invalidateQueries({queryKey:['me']})
+      window.setTimeout(() => setAvatarSaved(false), 3000)
+    },
+  })
   if (!profile || !preferences.data) return <p className="text-slate-400">Loading your preferences...</p>
   const toggle = (key:keyof Preferences) => preferenceSave.mutate({...preferences.data, [key]:!preferences.data[key]})
-  return <div className="mx-auto max-w-5xl"><p className="text-sm font-semibold text-cyan">PERSONAL PROTECTION</p><h1 className="mt-1 text-3xl font-semibold">Settings</h1><div className="mt-7 grid gap-5 lg:grid-cols-2"><section className="glass rounded-lg p-5"><h2 className="font-semibold">Profile and recovery</h2><div className="mt-5 flex items-center gap-4"><AvatarCapture avatar={profile.avatar_path} onCapture={file => avatarUpload.mutate(file)}/><p className="max-w-sm text-xs leading-5 text-slate-400">Camera access starts only when you press Open camera. Your chosen photo is used only as a workspace avatar.</p></div><div className="mt-6 grid gap-3"><input value={profile.full_name} onChange={e => setProfile({...profile,full_name:e.target.value})} placeholder="Name"/><input value={profile.phone} onChange={e => setProfile({...profile,phone:e.target.value})} placeholder="Phone number"/><input value={profile.location_label} onChange={e => setProfile({...profile,location_label:e.target.value})} placeholder="Home or recovery location label"/></div><label className="mt-4 flex items-center justify-between rounded-md bg-white/[.04] p-3 text-sm"><span>Emergency mode<small className="block text-slate-400">Prioritize contact and threat notices</small></span><input className="h-4 w-4" type="checkbox" checked={profile.emergency_mode} onChange={e => setProfile({...profile,emergency_mode:e.target.checked})}/></label><button onClick={() => profileSave.mutate()} className="mt-4 flex items-center gap-2 rounded-md bg-cyan px-4 py-2 text-sm font-semibold text-ink"><Save size={16}/> Save profile</button></section><section className="glass rounded-lg p-5"><h2 className="font-semibold">Notification choices</h2><div className="mt-4 space-y-2">{([['push_enabled','Browser alerts'],['email_enabled','Email alerts'],['sms_enabled','SMS escalation'],['weekly_summary','Weekly security summary']] as [keyof Preferences,string][]).map(([key,label]) => <label key={key} className="flex items-center justify-between rounded-md bg-white/[.04] p-3 text-sm"><span>{label}</span><input className="h-4 w-4" type="checkbox" checked={preferences.data[key]} onChange={() => toggle(key)}/></label>)}</div></section></div><section className="glass mt-5 rounded-lg p-5"><div className="flex items-center justify-between"><div><h2 className="font-semibold">Your devices</h2><p className="text-sm text-slate-400">Add or remove devices in your security workspace.</p></div><Shield className="text-lime"/></div><div className="mt-4 flex flex-wrap gap-2"><input className="max-w-xs" placeholder="Device name" value={device.name} onChange={e => setDevice({...device,name:e.target.value})}/><select value={device.platform} onChange={e => setDevice({...device,platform:e.target.value})} className="rounded-md border border-white/15 bg-ink px-3 text-sm"><option>Android</option><option>iOS</option><option>Windows</option><option>macOS</option><option>Linux</option></select><button disabled={!device.name} onClick={() => deviceAdd.mutate()} className="flex items-center gap-1 rounded-md bg-lime px-3 py-2 text-sm font-semibold text-ink"><Plus size={16}/> Add device</button></div><div className="mt-4 grid gap-2 md:grid-cols-2">{devices.data?.map(item => <div key={item.id} className="flex items-center justify-between rounded-md bg-white/[.04] p-3"><div><p className="font-medium">{item.name}</p><p className="text-xs text-slate-400">{item.platform} · {item.status}</p></div><button aria-label={`Remove ${item.name}`} onClick={() => deviceRemove.mutate(item.id)} className="p-2 text-coral"><Trash2 size={17}/></button></div>)}</div></section></div>
+  return <div className="mx-auto max-w-5xl"><p className="text-sm font-semibold text-cyan">PERSONAL PROTECTION</p><h1 className="mt-1 text-3xl font-semibold">Settings</h1><div className="mt-7 grid gap-5 lg:grid-cols-2"><section className="glass rounded-lg p-5"><h2 className="font-semibold">Profile and recovery</h2><div className="mt-5 flex items-center gap-4"><AvatarCapture avatar={profile.avatar_path} onCapture={file => avatarUpload.mutate(file)}/><p className="max-w-sm text-xs leading-5 text-slate-400">Camera access starts only when you press Open camera. Your profile photo also protects your Admin/Owner face identity so no accessed user can enroll your face.</p></div><div className="mt-6 grid gap-3"><input value={profile.full_name} onChange={e => setProfile({...profile,full_name:e.target.value})} placeholder="Name"/><input value={profile.phone} onChange={e => setProfile({...profile,phone:e.target.value})} placeholder="Phone number"/><input value={profile.location_label} onChange={e => setProfile({...profile,location_label:e.target.value})} placeholder="Home or recovery location label"/></div><label className="mt-4 flex items-center justify-between rounded-md bg-white/[.04] p-3 text-sm"><span>Emergency mode<small className="block text-slate-400">Prioritize contact and threat notices</small></span><input className="h-4 w-4" type="checkbox" checked={profile.emergency_mode} onChange={e => setProfile({...profile,emergency_mode:e.target.checked})}/></label><button onClick={() => profileSave.mutate()} disabled={profileSave.isPending} className={`mt-4 flex items-center gap-2 rounded-md px-4 py-2 text-sm font-semibold text-ink disabled:opacity-60 ${profileSaved ? 'bg-lime' : 'bg-cyan'}`}>{profileSaved ? <><CheckCircle2 size={16}/> Saved profile</> : profileSave.isPending ? 'Saving...' : <><Save size={16}/> Save profile</>}</button>{profileSaved && <p className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-lime"><CheckCircle2 size={14}/> Profile changes saved to your account.</p>}{profileErr && <p className="mt-2.5 text-xs text-coral">{profileErr}</p>}{avatarSaved && <p className="mt-2 text-xs text-lime">Profile photo updated.</p>}</section><section className="glass rounded-lg p-5"><h2 className="font-semibold">Notification choices</h2><div className="mt-4 space-y-2">{([['push_enabled','Browser alerts'],['email_enabled','Email alerts'],['sms_enabled','SMS escalation'],['weekly_summary','Weekly security summary'],['lockdown_on_security_error','Lock device & sound buzz alarm on security error']] as [keyof Preferences,string][]).map(([key,label]) => <label key={key} className="flex items-center justify-between rounded-md bg-white/[.04] p-3 text-sm"><span>{label}</span><input className="h-4 w-4" type="checkbox" checked={preferences.data[key]} onChange={() => toggle(key)}/></label>)}</div></section></div><section className="glass mt-5 rounded-lg p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><KeyRound className="text-cyan" size={18}/><h2 className="font-semibold">Password &amp; Sessions</h2></div><button onClick={() => logoutAll.mutate()} className="flex items-center gap-1.5 rounded-md border border-coral/40 px-3 py-1.5 text-xs text-coral hover:bg-coral/10"><LogOut size={14}/> Sign out all devices</button></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><input type="password" placeholder="Current password" value={pwForm.current_password} onChange={e => setPwForm({...pwForm, current_password: e.target.value})}/><input type="password" placeholder="New strong password" value={pwForm.new_password} onChange={e => setPwForm({...pwForm, new_password: e.target.value})}/><button disabled={!pwForm.current_password || pwForm.new_password.length < 8 || changePw.isPending} onClick={() => changePw.mutate()} className="rounded-md bg-cyan px-4 py-2 text-sm font-semibold text-ink disabled:opacity-50">{changePw.isPending ? 'Updating...' : 'Update password'}</button></div>{pwStatus && <p className={`mt-3 text-xs ${pwStatus.ok ? 'text-lime' : 'text-coral'}`}>{pwStatus.text}</p>}</section><section className="glass mt-5 rounded-lg p-5"><div className="flex items-center justify-between"><div><h2 className="font-semibold">Your devices</h2><p className="text-sm text-slate-400">Add or remove devices in your security workspace.</p></div><Shield className="text-lime"/></div><div className="mt-4 flex flex-wrap gap-2"><input className="max-w-xs" placeholder="Device name" value={device.name} onChange={e => setDevice({...device,name:e.target.value})}/><select value={device.platform} onChange={e => setDevice({...device,platform:e.target.value})} className="rounded-md border border-white/15 bg-ink px-3 text-sm"><option>Android</option><option>iOS</option><option>Windows</option><option>macOS</option><option>Linux</option></select><button disabled={!device.name} onClick={() => deviceAdd.mutate()} className="flex items-center gap-1 rounded-md bg-lime px-3 py-2 text-sm font-semibold text-ink"><Plus size={16}/> Add device</button></div><div className="mt-4 grid gap-2 md:grid-cols-2">{devices.data?.map(item => <div key={item.id} className="flex items-center justify-between rounded-md bg-white/[.04] p-3"><div><p className="font-medium">{item.name}</p><p className="text-xs text-slate-400">{item.platform} · {item.status}</p></div><button aria-label={`Remove ${item.name}`} onClick={() => deviceRemove.mutate(item.id)} className="p-2 text-coral"><Trash2 size={17}/></button></div>)}</div></section></div>
 }
 
 function AvatarCapture({avatar,onCapture}:{avatar:string;onCapture:(file:File)=>void}) {
@@ -98,5 +142,5 @@ function AvatarCapture({avatar,onCapture}:{avatar:string;onCapture:(file:File)=>
     },'image/jpeg',.9)
   }
 
-  return <div>{avatar ? <img src={`${apiOrigin}${avatar}`} className="h-16 w-16 rounded-full object-cover" alt="Profile"/> : <div className="grid h-16 w-16 place-items-center rounded-full bg-coral font-bold text-ink">ME</div>}<button onClick={open ? close : () => setOpen(true)} className="mt-2 flex items-center gap-1 text-xs text-cyan">{open ? <><X size={14}/> Close</> : <><Camera size={14}/> Open camera</>}</button>{open && <div className="fixed inset-0 z-50 grid place-items-center bg-black/75 p-5"><div className="glass w-full max-w-md rounded-lg p-5"><video ref={video} autoPlay muted playsInline onLoadedMetadata={() => setReady(true)} className="aspect-video w-full rounded-md bg-black object-cover"/>{!ready && !error && <p className="mt-3 text-sm text-slate-400">Starting camera...</p>}{error && <div className="mt-3 flex items-start gap-2 rounded-md border border-coral/35 bg-coral/10 p-3 text-sm text-coral"><AlertCircle size={17} className="mt-0.5 shrink-0"/><p>{error}</p></div>}<div className="mt-4 flex justify-end gap-2"><button onClick={close} className="rounded-md border border-white/15 px-3 py-2 text-sm">Cancel</button><button onClick={capture} disabled={!ready} className="rounded-md bg-cyan px-3 py-2 text-sm font-semibold text-ink disabled:opacity-60">Capture photo</button></div></div></div>}</div>
+  return <div>{avatar ? <img src={`${apiOrigin}${avatar}`} className="h-16 w-16 rounded-full object-cover" alt="Profile"/> : <div className="grid h-16 w-16 place-items-center rounded-full bg-coral font-bold text-ink">ME</div>}<button onClick={open ? close : () => setOpen(true)} className="mt-2 flex items-center gap-1 text-xs text-cyan">{open ? <><X size={14}/> Close</> : <><Camera size={14}/> Open camera</>}</button>{open && createPortal(<div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-5 backdrop-blur-sm"><div className="glass w-full max-w-md rounded-lg p-5 shadow-2xl"><video ref={video} autoPlay muted playsInline onLoadedMetadata={() => setReady(true)} className="aspect-video w-full rounded-md bg-black object-cover"/>{!ready && !error && <p className="mt-3 text-sm text-slate-400">Starting camera...</p>}{error && <div className="mt-3 flex items-start gap-2 rounded-md border border-coral/35 bg-coral/10 p-3 text-sm text-coral"><AlertCircle size={17} className="mt-0.5 shrink-0"/><p>{error}</p></div>}<div className="mt-4 flex justify-end gap-2"><button onClick={close} className="rounded-md border border-white/15 px-3 py-2 text-sm">Cancel</button><button onClick={capture} disabled={!ready} className="rounded-md bg-cyan px-3 py-2 text-sm font-semibold text-ink disabled:opacity-60">Capture photo</button></div></div></div>, document.body)}</div>
 }

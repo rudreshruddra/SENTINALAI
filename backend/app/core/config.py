@@ -1,14 +1,63 @@
 from functools import lru_cache
+from pathlib import Path
 from pydantic import AliasChoices, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+PROJECT_DIR = BACKEND_DIR.parent
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file="../.env", extra="ignore")
-    postgres_url: str = Field(default="sqlite:///./sentinelai.db", validation_alias=AliasChoices("POSTGRES_URL", "DATABASE_URL"))
+    model_config = SettingsConfigDict(env_file=(str(PROJECT_DIR / ".env"), ".env"), extra="ignore")
+
+    app_name: str = "SentinelAI"
+    app_env: str = "development"
+    postgres_url: str = Field(default=f"sqlite:///{BACKEND_DIR / 'sentinelai.db'}", validation_alias=AliasChoices("POSTGRES_URL", "DATABASE_URL"))
     jwt_secret: str = "development-only-change-me"
+    access_token_days: int = 7
+
     openrouter_api_key: str | None = None
     openrouter_model: str = "openai/gpt-4.1-mini"
-    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,https://localhost,capacitor://localhost"
+
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:8001,https://localhost,http://localhost,capacitor://localhost"
+    frontend_url: str = "http://localhost:8001"
+    frontend_dist: str = str(PROJECT_DIR / "frontend" / "dist")
+    evidence_dir: str = str(BACKEND_DIR / "evidence")
+    outbox_dir: str = str(BACKEND_DIR / "outbox")
+
+    # Email delivery (SMTP). When SMTP_HOST is empty, emails are written to the outbox folder
+    # and one-time codes are returned to the client so the app stays usable in development.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_use_ssl: bool = False
+
+    # Account policy
+    admin_emails: str = ""                 # comma-separated; these accounts are platform admins
+    allowed_email_domains: str = ""        # comma-separated allowlist, e.g. "company.com,gmail.com"; empty = any real domain
+    check_email_deliverability: bool = True
+    require_email_verification: bool | None = None  # default: required only when SMTP is configured
+    max_failed_logins: int = 5
+    lockout_minutes: int = 15
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.smtp_host and self.smtp_from)
+
+    @property
+    def verification_required(self) -> bool:
+        return self.smtp_configured if self.require_email_verification is None else self.require_email_verification
+
+    @property
+    def admin_email_list(self) -> set[str]:
+        return {item.strip().lower() for item in self.admin_emails.split(",") if item.strip()}
+
+    @property
+    def allowed_domain_list(self) -> set[str]:
+        return {item.strip().lower().lstrip("@") for item in self.allowed_email_domains.split(",") if item.strip()}
+
 
 @lru_cache
 def get_settings() -> Settings:

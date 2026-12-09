@@ -1,0 +1,260 @@
+import logging
+from datetime import datetime, timedelta, timezone
+from email_validator import EmailNotValidError, validate_email
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+from app.core.config import get_settings
+from app.core.security import (create_token, current_user, enforce_password_policy, generate_code, hash_password,
+                               verify_password)
+from app.database import get_db
+from app.models import EmailCode, NotificationPreference, User, UserProfile
+from app.services.email import alert_email, code_email, send_email
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+CODE_MINUTES = 15
+CODE_MAX_ATTEMPTS = 5
+RESEND_SECONDS = 45
+DISPOSABLE_DOMAINS = {
+    "mailinator.com", "guerrillamail.com", "10minutemail.com", "tempmail.com", "temp-mail.org", "yopmail.com",
+    "trashmail.com", "getnada.com", "sharklasers.com", "dispostable.com", "maildrop.cc", "throwawaymail.com",
+    "fakeinbox.com", "mintemail.com", "moakt.com", "emailondeck.com", "tempail.com", "mohmal.com", "example.com",
+}
+
+
+class RegisterIn(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+    full_name: str = Field(min_length=2, max_length=120)
+    password: str = Field(min_length=8, max_length=128)
+
+class LoginIn(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=1, max_length=128)
+
+class EmailIn(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+
+class VerifyIn(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    code: str = Field(min_length=6, max_length=6)
+
+class ResetIn(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    code: str = Field(min_length=6, max_length=6)
+    new_password: str = Field(min_length=8, max_length=128)
+
+class ChangePasswordIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+def now() -> datetime: return datetime.now(timezone.utc)
+def aware(value: datetime | None) -> datetime | None:
+    return value.replace(tzinfo=timezone.utc) if value is not None and value.tzinfo is None else value
+
+def normalise_email(raw: str, *, strict: bool) -> str:
+    """Validate syntax (and, when strict, that the domain is real/allowed) and return a canonical address."""
+    settings = get_settings()
+    try:
+        result = validate_email(raw.strip(), check_deliverability=strict and settings.check_email_deliverability)
+    except EmailNotValidError as error:
+        if strict:
+            raise HTTPException(422, f"Use a valid, official email address. {error}")
+        raise HTTPException(401, "Incorrect email or password.")
+    email = result.normalized.lower()
+    if strict:
+        domain = email.rsplit("@", 1)[1]
+        if domain in DISPOSABLE_DOMAINS:
+            raise HTTPException(422, "Temporary or disposable email addresses are not accepted. Use your official email.")
+        allowed = settings.allowed_domain_list
+        if allowed and domain not in allowed:
+            raise HTTPException(422, "Only official email addresses from approved domains can create an account: " + ", ".join(sorted(allowed)) + ".")
+    return email
+
+def find_user(db: Session, email: str) -> User | None:
+    return db.scalar(select(User).where(func.lower(User.email) == email.lower()))
+
+def user_payload(user: User) -> dict:
+    return {"id": user.id, "email": user.email, "full_name": user.full_name, "is_admin": bool(user.is_admin),
+            "email_verified": bool(user.email_verified)}
+
+def token_response(user: User) -> dict:
+    return {"access_token": create_token(user), "token_type": "bearer", "user": user_payload(user)}
+
+def issue_code(db: Session, user: User, purpose: str, background: BackgroundTasks) -> dict:
+    latest = db.scalar(select(EmailCode).where(EmailCode.user_id == user.id, EmailCode.purpose == purpose).order_by(EmailCode.created_at.desc()))
+    if latest and not latest.used and (now() - aware(latest.created_at)).total_seconds() < RESEND_SECONDS:
+        wait = RESEND_SECONDS - int((now() - aware(latest.created_at)).total_seconds())
+        raise HTTPException(429, f"Please wait {wait} seconds before requesting another code.")
+    db.execute(update(EmailCode).where(EmailCode.user_id == user.id, EmailCode.purpose == purpose, EmailCode.used == False).values(used=True))  # noqa: E712
+    code = generate_code()
+    db.add(EmailCode(user_id=user.id, purpose=purpose, code_hash=hash_password(code), expires_at=now() + timedelta(minutes=CODE_MINUTES)))
+    db.commit()
+    if purpose == "verify":
+        html_body, text_body = code_email("Verify your email", f"Hi {user.full_name}, use this code to verify your SentinelAI account.", code, CODE_MINUTES)
+        subject = "Your verification code"
+    else:
+        html_body, text_body = code_email("Reset your password", f"Hi {user.full_name}, we received a request to reset your SentinelAI password. Enter this code in the app to choose a new password.", code, CODE_MINUTES)
+        subject = "Your password reset code"
+    settings = get_settings()
+    background.add_task(send_email, user.email, subject, html_body, text_body)
+    response = {"delivery": "email" if settings.smtp_configured else "outbox"}
+    if not settings.smtp_configured:
+        # Development fallback only: there is no mail server, so surface the code to keep the flow testable.
+        response["dev_code"] = code
+    return response
+
+def consume_code(db: Session, user: User, purpose: str, code: str) -> None:
+    record = db.scalar(select(EmailCode).where(EmailCode.user_id == user.id, EmailCode.purpose == purpose, EmailCode.used == False).order_by(EmailCode.created_at.desc()))  # noqa: E712
+    if not record or aware(record.expires_at) < now():
+        raise HTTPException(400, "This code has expired. Request a new one.")
+    if record.attempts >= CODE_MAX_ATTEMPTS:
+        record.used = True; db.commit()
+        raise HTTPException(400, "Too many incorrect attempts. Request a new code.")
+    if not verify_password(code.strip(), record.code_hash):
+        record.attempts += 1; db.commit()
+        remaining = CODE_MAX_ATTEMPTS - record.attempts
+        raise HTTPException(400, f"Incorrect code. {remaining} attempt{'s' if remaining != 1 else ''} remaining.")
+    record.used = True; db.commit()
+
+def seed_workspace(db: Session, user: User):
+    if not db.scalar(select(UserProfile).where(UserProfile.user_id == user.id)): db.add(UserProfile(user_id=user.id))
+    if not db.scalar(select(NotificationPreference).where(NotificationPreference.user_id == user.id)): db.add(NotificationPreference(user_id=user.id))
+    db.commit()
+
+
+@router.get("/config")
+def auth_config():
+    settings = get_settings()
+    return {"verification_required": settings.verification_required, "email_delivery": "smtp" if settings.smtp_configured else "outbox",
+            "allowed_domains": sorted(settings.allowed_domain_list),
+            "password_policy": "At least 8 characters with uppercase, lowercase, a number and a symbol."}
+
+@router.post("/register")
+def register(body: RegisterIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    settings = get_settings()
+    email = normalise_email(body.email, strict=True)
+    enforce_password_policy(body.password)
+    if find_user(db, email):
+        raise HTTPException(409, "An account already exists for this email. Sign in or reset your password.")
+    is_first_user = db.scalar(select(func.count(User.id))) == 0
+    is_admin = email in settings.admin_email_list or (is_first_user and not settings.admin_email_list)
+    user = User(email=email, full_name=body.full_name.strip(), password_hash=hash_password(body.password), is_admin=is_admin,
+                email_verified=not settings.verification_required, is_active=True, failed_logins=0, token_version=0)
+    db.add(user); db.commit(); db.refresh(user)
+    seed_workspace(db, user)
+    if settings.verification_required:
+        return {"status": "verification_required", "email": email, **issue_code(db, user, "verify", background)}
+    html_body, text_body = alert_email("Welcome to SentinelAI", [f"Hi {user.full_name}, your protected workspace is ready.",
+                                       "Next steps: connect this device in Live protection, set up Device Guard, and add a trusted contact."])
+    background.add_task(send_email, email, "Welcome to SentinelAI", html_body, text_body)
+    return {"status": "ok", **token_response(user)}
+
+@router.post("/login")
+def login(body: LoginIn, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    settings = get_settings()
+    email = normalise_email(body.email, strict=False)
+    user = find_user(db, email)
+    if not user:
+        raise HTTPException(401, "Incorrect email or password.")
+    if not user.is_active:
+        raise HTTPException(403, "This account has been suspended by an administrator.")
+    locked_until = aware(user.locked_until)
+    if locked_until and locked_until > now():
+        minutes = max(1, int((locked_until - now()).total_seconds() // 60) + 1)
+        raise HTTPException(423, f"Too many failed sign-in attempts. Try again in {minutes} minute{'s' if minutes != 1 else ''} or reset your password.")
+    if not verify_password(body.password, user.password_hash):
+        user.failed_logins = (user.failed_logins or 0) + 1
+        remaining = settings.max_failed_logins - user.failed_logins
+        if remaining <= 0:
+            user.locked_until = now() + timedelta(minutes=settings.lockout_minutes); user.failed_logins = 0
+            db.commit()
+            client = request.client.host if request.client else "unknown"
+            html_body, text_body = alert_email("Account temporarily locked", [
+                f"We locked your account for {settings.lockout_minutes} minutes after {settings.max_failed_logins} incorrect password attempts.",
+                f"Source address: {client}"], "If this was not you, reset your password now from the sign-in screen.")
+            background.add_task(send_email, user.email, "Account temporarily locked", html_body, text_body)
+            raise HTTPException(423, f"Too many failed attempts. Your account is locked for {settings.lockout_minutes} minutes. Check your email.")
+        db.commit()
+        raise HTTPException(401, f"Incorrect email or password. {remaining} attempt{'s' if remaining != 1 else ''} left before a temporary lock.")
+    if settings.verification_required and not user.email_verified:
+        try: extra = issue_code(db, user, "verify", background)
+        except HTTPException: extra = {}
+        raise HTTPException(403, detail={"code": "email_not_verified", "message": "Verify your email to continue. We sent you a new code.", "email": user.email, **extra})
+    if pwd_needs_update(user.password_hash):
+        user.password_hash = hash_password(body.password)
+    user.failed_logins = 0; user.locked_until = None; user.last_login_at = now()
+    db.commit(); db.refresh(user)
+    return token_response(user)
+
+def pwd_needs_update(hashed: str) -> bool:
+    from app.core.security import pwd
+    try: return pwd.needs_update(hashed)
+    except Exception: return False
+
+@router.post("/verify-email")
+def verify_email(body: VerifyIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    user = find_user(db, normalise_email(body.email, strict=False))
+    if not user:
+        raise HTTPException(400, "This code has expired. Request a new one.")
+    if user.email_verified:
+        return token_response(user)
+    consume_code(db, user, "verify", body.code)
+    user.email_verified = True; user.last_login_at = now(); db.commit(); db.refresh(user)
+    html_body, text_body = alert_email("Email verified", [f"Hi {user.full_name}, your email is verified and your SentinelAI workspace is active."])
+    background.add_task(send_email, user.email, "Email verified", html_body, text_body)
+    return token_response(user)
+
+@router.post("/resend-verification")
+def resend_verification(body: EmailIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    user = find_user(db, normalise_email(body.email, strict=False))
+    if not user or user.email_verified:
+        return {"ok": True}
+    return {"ok": True, **issue_code(db, user, "verify", background)}
+
+@router.post("/forgot-password")
+def forgot_password(body: EmailIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    generic = {"ok": True, "message": "If an account exists for this email, a reset code has been sent."}
+    try: email = normalise_email(body.email, strict=False)
+    except HTTPException: return generic
+    user = find_user(db, email)
+    if not user or not user.is_active:
+        return generic
+    return {**generic, **issue_code(db, user, "reset", background)}
+
+@router.post("/reset-password")
+def reset_password(body: ResetIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    user = find_user(db, normalise_email(body.email, strict=False))
+    if not user:
+        raise HTTPException(400, "This code has expired. Request a new one.")
+    enforce_password_policy(body.new_password)
+    consume_code(db, user, "reset", body.code)
+    user.password_hash = hash_password(body.new_password)
+    user.token_version = (user.token_version or 0) + 1  # sign out every existing session
+    user.failed_logins = 0; user.locked_until = None; user.email_verified = True; user.last_login_at = now()
+    db.commit(); db.refresh(user)
+    html_body, text_body = alert_email("Your password was changed", [f"Hi {user.full_name}, your SentinelAI password was just reset and all other sessions were signed out."],
+                                       "If you did not do this, reset your password again immediately and contact your administrator.")
+    background.add_task(send_email, user.email, "Your password was changed", html_body, text_body)
+    return token_response(user)
+
+@router.post("/change-password")
+def change_password(body: ChangePasswordIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if not verify_password(body.current_password, user.password_hash):
+        raise HTTPException(400, "Your current password is incorrect.")
+    enforce_password_policy(body.new_password)
+    user.password_hash = hash_password(body.new_password)
+    user.token_version = (user.token_version or 0) + 1
+    db.commit(); db.refresh(user)
+    html_body, text_body = alert_email("Your password was changed", [f"Hi {user.full_name}, your SentinelAI password was changed and other sessions were signed out."],
+                                       "If you did not do this, reset your password immediately.")
+    background.add_task(send_email, user.email, "Your password was changed", html_body, text_body)
+    return token_response(user)
+
+@router.post("/logout-all")
+def logout_all(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    user.token_version = (user.token_version or 0) + 1; db.commit()
+    return {"ok": True}

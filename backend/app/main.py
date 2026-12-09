@@ -2,35 +2,79 @@ import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from app.api.routes import router
-from app.core.config import get_settings
-from app.database import Base, engine
-from app import models
+from app import models  # noqa: F401
+from app.api.admin import router as admin_router
+from app.api.auth import router as auth_router
+from app.api.guard import router as guard_router
+from app.api.routes import router as core_router
+from app.core.config import BACKEND_DIR, get_settings
+from app.database import ensure_schema
 from app.services.realtime import hub
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    settings = get_settings()
+    Path(settings.evidence_dir).mkdir(parents=True, exist_ok=True)
+    Path(settings.outbox_dir).mkdir(parents=True, exist_ok=True)
+    ensure_schema()
     yield
-app = FastAPI(title="SentinelAI API", version="0.1.0", lifespan=lifespan)
-allowed_origins = [origin.strip().rstrip("/") for origin in get_settings().cors_origins.split(",") if origin.strip()]
-app.add_middleware(CORSMiddleware, allow_origins=allowed_origins, allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
-# A Git checkout does not retain empty directories. Create this runtime storage
-# before StaticFiles validates its path, including on Railway's clean container.
-uploads_dir = Path(__file__).resolve().parent.parent / "uploads"
+
+app = FastAPI(title="SentinelAI API", version="1.0.0", lifespan=lifespan)
+settings = get_settings()
+allowed_origins = [origin.strip().rstrip("/") for origin in settings.cors_origins.split(",") if origin.strip()]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+uploads_dir = BACKEND_DIR / "uploads"
 uploads_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(uploads_dir)), name="uploads")
+
 @app.exception_handler(Exception)
 async def unhandled(_: Request, exc: Exception):
     logging.exception("Unhandled API error", exc_info=exc)
     return JSONResponse(status_code=500, content={"detail": "An unexpected error occurred"})
-app.include_router(router, prefix="/api/v1", tags=["SentinelAI"])
+
+app.include_router(auth_router, prefix="/api/v1")
+app.include_router(guard_router, prefix="/api/v1")
+app.include_router(admin_router, prefix="/api/v1")
+app.include_router(core_router, prefix="/api/v1", tags=["SentinelAI"])
+
 @app.get("/health")
-def health(): return {"status": "ok"}
+def health():
+    return {"status": "ok", "version": "1.0.0"}
+
 @app.get("/api/v1/public/status")
-def public_status(): return {"status":"operational","server_time":datetime.now(timezone.utc).isoformat(),"active_live_sessions":hub.active_count}
+def public_status():
+    return {
+        "status": "operational",
+        "server_time": datetime.now(timezone.utc).isoformat(),
+        "active_live_sessions": hub.active_count,
+    }
+
+# Serve the built React SPA so the backend works as a single deployed web application.
+dist_dir = Path(settings.frontend_dist)
+if (dist_dir / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(dist_dir / "assets")), name="spa-assets")
+
+@app.get("/{full_path:path}")
+def serve_spa(full_path: str):
+    if full_path.startswith(("api/", "uploads/", "docs", "redoc", "openapi.json")):
+        raise HTTPException(404, "Not found")
+    index_file = dist_dir / "index.html"
+    if not index_file.exists():
+        raise HTTPException(404, "Frontend build not found")
+    candidate = (dist_dir / full_path).resolve()
+    if full_path and candidate.is_file() and dist_dir.resolve() in candidate.parents:
+        return FileResponse(candidate)
+    return FileResponse(index_file)

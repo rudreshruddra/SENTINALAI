@@ -1,0 +1,429 @@
+import { useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, Camera, Delete, Lock, ShieldAlert, Video, Volume2, VolumeX } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { isAlarmActive, notifyDevice, startAlarm, stopAlarm } from '../lib/alarm'
+import { api, apiError } from '../lib/api'
+
+type UnlockResponse = {
+  result: 'owner' | 'granted' | 'denied' | 'duress'
+  attempts: number
+  actor?: string
+  log_id?: number
+  previous_failures?: number
+  actions: { photo?: boolean; video?: boolean; alarm?: boolean; video_seconds?: number; silent_duress?: boolean }
+}
+
+async function readQuickLocation(): Promise<{ lat: string; lon: string }> {
+  if (!('geolocation' in navigator)) return { lat: '', lon: '' }
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve({ lat: '', lon: '' }), 2500)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        clearTimeout(timer)
+        resolve({ lat: String(pos.coords.latitude), lon: String(pos.coords.longitude) })
+      },
+      () => {
+        clearTimeout(timer)
+        resolve({ lat: '', lon: '' })
+      },
+      { maximumAge: 60000, timeout: 2200 },
+    )
+  })
+}
+
+export function GuardLockOverlay({
+  open,
+  lockReason = '',
+  onUnlocked,
+}: {
+  open: boolean
+  lockReason?: string
+  onUnlocked: (info: { actor: string; result: 'owner' | 'granted'; logId?: number; previousFailures?: number }) => void
+}) {
+  const client = useQueryClient()
+  const [pin, setPin] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [capturing, setCapturing] = useState<'photo' | 'video' | null>(null)
+  const [error, setError] = useState('')
+  const [attempts, setAttempts] = useState(0)
+  const [alarmOn, setAlarmOn] = useState(false)
+  const [camActive, setCamActive] = useState(false)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const streamRef = useRef<MediaStream | null>(null)
+
+  useEffect(() => {
+    if (!open) {
+      setPin('')
+      setError('')
+      setCapturing(null)
+      setCamActive(false)
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
+      if (videoRef.current) videoRef.current.srcObject = null
+      if (isAlarmActive()) {
+        stopAlarm()
+        setAlarmOn(false)
+      }
+      return
+    }
+    let cancelled = false
+    if (navigator.mediaDevices?.getUserMedia) {
+      navigator.mediaDevices
+        .getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false })
+        .then(async (stream) => {
+          if (cancelled) {
+            stream.getTracks().forEach((t) => t.stop())
+            return
+          }
+          streamRef.current = stream
+          setCamActive(true)
+          if (videoRef.current) {
+            videoRef.current.srcObject = stream
+            await videoRef.current.play().catch(() => {})
+          }
+        })
+        .catch(() => setCamActive(false))
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [open])
+
+  const captureEvidence = useCallback(async (kind: 'photo' | 'video', seconds: number, attemptCount: number, alarm: boolean) => {
+    const deviceLabel = `${navigator.platform || 'Device'} (${navigator.userAgent.includes('Android') ? 'Android' : 'Web'})`
+    if (!navigator.mediaDevices?.getUserMedia) {
+      await api.post('/guard/incidents/note', { attempts: attemptCount, device_label: deviceLabel, reason: 'Camera API unavailable', alarm }).catch(() => {})
+      void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+      void client.invalidateQueries({ queryKey: ['alerts'] })
+      return
+    }
+    setCapturing(kind)
+    let stream: MediaStream | null = null
+    let uploaded = false
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+        audio: false,
+      })
+      const video = videoRef.current
+      if (video) {
+        video.srcObject = stream
+        await video.play().catch(() => {})
+      }
+
+      const loc = await readQuickLocation()
+      let blob: Blob | null = null
+      let filename = kind === 'photo' ? 'intruder.jpg' : 'intruder.webm'
+
+      if (kind === 'photo') {
+        await new Promise((r) => setTimeout(r, 450))
+        const canvas = document.createElement('canvas')
+        canvas.width = video?.videoWidth || 640
+        canvas.height = video?.videoHeight || 480
+        if (video) canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+        blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86))
+      } else if (typeof MediaRecorder !== 'undefined') {
+        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+          ? 'video/webm;codecs=vp8'
+          : MediaRecorder.isTypeSupported('video/webm')
+            ? 'video/webm'
+            : MediaRecorder.isTypeSupported('video/mp4')
+              ? 'video/mp4'
+              : ''
+        const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+        const chunks: BlobPart[] = []
+        recorder.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data) }
+        const finished = new Promise<Blob>((resolve) => {
+          recorder.onstop = () => resolve(new Blob(chunks, { type: (mime || 'video/webm').split(';')[0] }))
+        })
+        recorder.start()
+        await new Promise((r) => setTimeout(r, Math.max(3, Math.min(seconds, 15)) * 1000))
+        if (recorder.state !== 'inactive') recorder.stop()
+        blob = await finished
+        if (blob.type.includes('mp4')) filename = 'intruder.mp4'
+      }
+
+      if (blob && blob.size > 0) {
+        const form = new FormData()
+        form.append('file', new File([blob], filename, { type: blob.type || (kind === 'photo' ? 'image/jpeg' : 'video/webm') }))
+        form.append('kind', kind)
+        form.append('attempts', String(attemptCount))
+        form.append('device_label', deviceLabel)
+        form.append('latitude', loc.lat)
+        form.append('longitude', loc.lon)
+        form.append('alarm', String(alarm))
+        await api.post('/guard/incidents', form)
+        uploaded = true
+      }
+    } catch {
+      // Camera permission denied or hardware busy
+    } finally {
+      stream?.getTracks().forEach((t) => t.stop())
+      if (videoRef.current) videoRef.current.srcObject = null
+      setCapturing(null)
+    }
+    if (!uploaded) {
+      await api.post('/guard/incidents/note', { attempts: attemptCount, device_label: deviceLabel, reason: 'Camera permission denied or no camera', alarm }).catch(() => {})
+    }
+    void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+    void client.invalidateQueries({ queryKey: ['alerts'] })
+  }, [client])
+
+  const acquireStream = useCallback(async () => {
+    if (streamRef.current && streamRef.current.active) {
+      if (videoRef.current && !videoRef.current.srcObject) {
+        videoRef.current.srcObject = streamRef.current
+        await videoRef.current.play().catch(() => {})
+      }
+      return { stream: streamRef.current, temporary: false }
+    }
+    if (!navigator.mediaDevices?.getUserMedia) return null
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false,
+    })
+    if (videoRef.current) {
+      videoRef.current.srcObject = stream
+      await videoRef.current.play().catch(() => {})
+    }
+    await new Promise((r) => setTimeout(r, 350))
+    return { stream, temporary: true }
+  }, [])
+
+  const captureUnlockFace = useCallback(async (logId: number): Promise<{ mismatch?: boolean }> => {
+    try {
+      const acquired = await acquireStream()
+      if (!acquired) return {}
+      const video = videoRef.current
+      const canvas = document.createElement('canvas')
+      canvas.width = video?.videoWidth || 480
+      canvas.height = video?.videoHeight || 480
+      if (video) canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85))
+      if (acquired.temporary) {
+        acquired.stream.getTracks().forEach((t) => t.stop())
+      }
+      if (blob && blob.size > 0) {
+        const form = new FormData()
+        form.append('file', new File([blob], 'unlock-face.jpg', { type: 'image/jpeg' }))
+        const { data } = await api.post<{ mismatch?: boolean }>(`/guard/logs/${logId}/face`, form)
+        return data
+      }
+    } catch {
+      // Camera permission may not be granted yet.
+    } finally {
+      void client.invalidateQueries({ queryKey: ['guard-logs'] })
+    }
+    return {}
+  }, [acquireStream, client])
+
+  const sendSilentDuressBeacon = useCallback(async () => {
+    const deviceLabel = navigator.userAgent.includes('Android') ? 'Android mobile' : navigator.platform || 'Web session'
+    const loc = await readQuickLocation()
+    const form = new FormData()
+    form.append('latitude', loc.lat)
+    form.append('longitude', loc.lon)
+    form.append('device_label', deviceLabel)
+    try {
+      const acquired = await acquireStream()
+      if (acquired && videoRef.current) {
+        const canvas = document.createElement('canvas')
+        canvas.width = videoRef.current.videoWidth || 480
+        canvas.height = videoRef.current.videoHeight || 480
+        canvas.getContext('2d')?.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height)
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85))
+        if (acquired.temporary) acquired.stream.getTracks().forEach((t) => t.stop())
+        if (blob && blob.size > 0) {
+          form.append('file', new File([blob], 'duress.jpg', { type: 'image/jpeg' }))
+        }
+      }
+    } catch {}
+    await api.post('/guard/duress-beacon', form).catch(() => {})
+  }, [acquireStream])
+
+  const submitPin = async (entered: string) => {
+    if (!entered || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      const deviceLabel = navigator.userAgent.includes('Android') ? 'Android mobile' : navigator.platform || 'Web session'
+      const { data } = await api.post<UnlockResponse>('/guard/unlock', { pin: entered, device_label: deviceLabel })
+      setPin('')
+      if (data.result === 'duress') {
+        stopAlarm()
+        setAlarmOn(false)
+        setAttempts(0)
+        void sendSilentDuressBeacon()
+        onUnlocked({ actor: 'Owner', result: 'owner', logId: data.log_id })
+      } else if (data.result === 'owner' || data.result === 'granted') {
+        if (data.log_id) {
+          const check = await captureUnlockFace(data.log_id)
+          if (data.result === 'granted' && check.mismatch) {
+            startAlarm()
+            setAlarmOn(true)
+            setError('SECURITY ERROR: Live face does not match the authorised person! Device locked & buzz alarm active.')
+            void notifyDevice('SentinelAI Face Mismatch', 'Someone used a granted PIN with an unrecognised face.')
+            setBusy(false)
+            return
+          }
+        }
+        stopAlarm()
+        setAlarmOn(false)
+        setAttempts(0)
+        onUnlocked({
+          actor: data.actor ?? 'Owner',
+          result: data.result,
+          logId: data.log_id,
+          previousFailures: data.previous_failures,
+        })
+      } else if (data.result === 'denied') {
+        setAttempts(data.attempts)
+        setError(`ACCESS DENIED: Incorrect PIN (attempt ${data.attempts}). Unauthorised access is being recorded.`)
+        void client.invalidateQueries({ queryKey: ['guard-logs'] })
+        if (data.actions?.alarm) {
+          startAlarm()
+          setAlarmOn(true)
+          void notifyDevice('SentinelAI Intruder Alarm', `${data.attempts} unauthorised unlock attempts detected on your device.`)
+        }
+        if (data.actions?.video) {
+          void notifyDevice('SentinelAI Video Capture', `Recording intruder video after ${data.attempts} failed attempts.`)
+          void captureEvidence('video', data.actions.video_seconds ?? 6, data.attempts, Boolean(data.actions.alarm))
+        } else if (data.actions?.photo) {
+          void notifyDevice('SentinelAI Intruder Photo', `Captured intruder photo after ${data.attempts} failed attempts.`)
+          void captureEvidence('photo', 0, data.attempts, Boolean(data.actions.alarm))
+        }
+      } else {
+        setError('Access denied: unrecognised unlock response.')
+      }
+    } catch (err) {
+      setError(apiError(err, 'Could not verify PIN.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!open) return null
+
+  const pressDigit = (d: string) => {
+    if (pin.length < 8) setPin((p) => p + d)
+  }
+
+  return (
+    <div className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center p-5 backdrop-blur-2xl ${alarmOn ? 'bg-[#2a0400]/95' : 'bg-[#090403]/95'}`}>
+      {/* Hidden front-camera capture element */}
+      <video ref={videoRef} muted playsInline className="pointer-events-none fixed h-px w-px opacity-0" />
+
+      <div className="glass w-full max-w-sm rounded-2xl p-6 text-center shadow-glow">
+        <div className={`mx-auto grid h-14 w-14 place-items-center rounded-2xl ${alarmOn ? 'animate-pulse bg-coral text-white' : 'bg-cyan/15 text-cyan'}`}>
+          {alarmOn ? <ShieldAlert size={28} /> : <Lock size={26} />}
+        </div>
+        <h2 className="mt-4 text-2xl font-semibold">Device Guard Locked</h2>
+        <p className="mt-1.5 text-xs leading-5 text-slate-400">
+          Enter the owner PIN or an authorised guest PIN. Repeated wrong PINs capture photo/video evidence and sound an alarm.
+        </p>
+        <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[.04] px-2.5 py-1 text-[10px] text-slate-300">
+          <span className={`h-2 w-2 rounded-full ${camActive ? 'animate-pulse bg-lime' : 'bg-slate-500'}`} />
+          {camActive ? 'Live camera security active' : 'Camera standby'}
+        </div>
+
+        {lockReason && (
+          <div className="mt-3 rounded-md border border-coral bg-coral/20 px-3 py-2 text-xs font-semibold text-white">
+            {lockReason}
+          </div>
+        )}
+
+        {alarmOn && (
+          <div className="mt-4 flex items-center justify-between rounded-md border border-coral bg-coral/20 px-3 py-2 text-xs font-semibold text-white">
+            <span className="flex items-center gap-2"><Volume2 size={16} className="animate-bounce" /> INTRUDER ALARM ACTIVE</span>
+            <span className="text-[10px] text-orange-200">Enter valid PIN to silence</span>
+          </div>
+        )}
+
+        {capturing && (
+          <div className="mt-3 flex items-center justify-center gap-2 rounded-md border border-lime/40 bg-lime/10 px-3 py-1.5 text-xs text-lime">
+            {capturing === 'video' ? <Video size={14} /> : <Camera size={14} />}
+            {capturing === 'video' ? 'Recording intruder video evidence...' : 'Capturing intruder snapshot...'}
+          </div>
+        )}
+
+        {error && (
+          <div className="mt-3 flex items-start gap-2 rounded-md border border-coral/40 bg-coral/10 p-2.5 text-left text-xs text-coral">
+            <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* PIN dots */}
+        <div className="mt-5 flex h-12 items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-black/40 px-4">
+          {pin.length === 0 ? (
+            <span className="text-xs tracking-widest text-slate-500">ENTER 4–8 DIGIT PIN</span>
+          ) : (
+            Array.from({ length: pin.length }).map((_, idx) => (
+              <span key={idx} className="h-3 w-3 rounded-full bg-cyan shadow-glow" />
+            ))
+          )}
+        </div>
+
+        {/* Numeric Keypad */}
+        <div className="mt-5 grid grid-cols-3 gap-2.5">
+          {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+            <button
+              key={digit}
+              type="button"
+              onClick={() => pressDigit(digit)}
+              className="h-12 rounded-lg border border-white/10 bg-white/[.05] text-lg font-semibold hover:bg-white/10 active:scale-95"
+            >
+              {digit}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setPin('')}
+            className="h-12 rounded-lg border border-white/10 bg-white/[.03] text-xs font-medium text-slate-400 hover:text-white"
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            onClick={() => pressDigit('0')}
+            className="h-12 rounded-lg border border-white/10 bg-white/[.05] text-lg font-semibold hover:bg-white/10 active:scale-95"
+          >
+            0
+          </button>
+          <button
+            type="button"
+            aria-label="Backspace"
+            onClick={() => setPin((p) => p.slice(0, -1))}
+            className="grid h-12 place-items-center rounded-lg border border-white/10 bg-white/[.03] text-slate-300 hover:text-white"
+          >
+            <Delete size={18} />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          disabled={pin.length < 4 || busy}
+          onClick={() => void submitPin(pin)}
+          className="mt-4 w-full rounded-lg bg-cyan py-3 font-semibold text-ink shadow-glow disabled:opacity-50"
+        >
+          {busy ? 'Checking PIN...' : 'Unlock Device'}
+        </button>
+
+        {attempts > 0 && !alarmOn && (
+          <p className="mt-3 text-[11px] text-slate-500">Failed attempts this session: {attempts}</p>
+        )}
+        {lockReason && (
+          <div className="mt-3 rounded-md border border-coral bg-coral/20 px-3 py-2 text-xs font-semibold text-white">
+            {lockReason}
+          </div>
+        )}
+
+        {alarmOn && (
+          <p className="mt-2 flex items-center justify-center gap-1 text-[11px] text-slate-400">
+            <VolumeX size={13} /> Owner or granted PIN stops the alarm immediately.
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}

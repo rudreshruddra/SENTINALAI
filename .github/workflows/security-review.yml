@@ -1,0 +1,26 @@
+name: Security Review Gate
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run backend & web security suites
+        run: |
+          node backend/scripts/generateSecuritySuite.js
+          node e2e/scripts/generateWebSecuritySuite.js
+          cat backend/security-reports/executive-summary.md >> "$GITHUB_STEP_SUMMARY"
+          cat Test_Results/Security/web-executive-summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Enforce Zero-Critical gate
+        run: |
+          if grep -E "Critical:\*\* [1-9]|0 Critical" backend/security-reports/security-review.md | grep -vq "0 Critical"; then
+            echo "Critical findings detected!" && exit 1
+          fi
