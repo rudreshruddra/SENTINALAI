@@ -17,8 +17,13 @@ exports.config = {
       'appium:appActivity': '.MainActivity',
       'appium:app': process.env.APK_PATH || path.resolve(__dirname, '..', '..', 'frontend', 'android', 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'),
       'appium:autoGrantPermissions': true,
+      'appium:uiautomator2ServerLaunchTimeout': 90000,
+      'appium:adbExecTimeout': 60000,
+      'appium:newCommandTimeout': 120,
     },
   ],
+  connectionRetryTimeout: 120000,
+  connectionRetryCount: 3,
   framework: 'mocha',
   mochaOpts: { ui: 'bdd', timeout: 60000 },
   onPrepare() {

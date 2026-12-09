@@ -24,8 +24,6 @@ jobs:
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
-      - uses: browser-actions/setup-chrome@v1
-        with: { install-chromedriver: true }
       - name: Build frontend & install dependencies
         run: |
           npm ci --prefix frontend && npm run --prefix frontend build
@@ -71,17 +69,20 @@ jobs:
         with:
           api-level: 29
           profile: Nexus 6
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |
+            export APPIUM_HOME="$PWD/.appium-home"
             npm install --prefix AutomationTesting/AppiumMobile
-            npx --prefix AutomationTesting/AppiumMobile appium driver install uiautomator2 || true
+            ./AutomationTesting/AppiumMobile/node_modules/.bin/appium driver install uiautomator2 || true
             adb install -r frontend/android/app/build/outputs/apk/debug/app-debug.apk
-            npx --prefix AutomationTesting/AppiumMobile appium --log-level warn > /tmp/appium.log 2>&1 &
+            ./AutomationTesting/AppiumMobile/node_modules/.bin/appium --log-level warn > /tmp/appium.log 2>&1 &
             for _ in $(seq 1 30); do
               if curl -sf http://127.0.0.1:4723/status >/dev/null; then break; fi
               sleep 1
             done
-            curl -sf http://127.0.0.1:4723/status >/dev/null
-            APK_PATH="$PWD/frontend/android/app/build/outputs/apk/debug/app-debug.apk" npm --prefix AutomationTesting/AppiumMobile test
+            curl -sf http://127.0.0.1:4723/status >/dev/null || (cat /tmp/appium.log && false)
+            APK_PATH="$PWD/frontend/android/app/build/outputs/apk/debug/app-debug.apk" npm --prefix AutomationTesting/AppiumMobile test || (cat /tmp/appium.log && false)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
