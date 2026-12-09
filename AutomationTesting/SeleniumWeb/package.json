@@ -1,0 +1,15 @@
+{
+  "name": "sentinelai-selenium-web",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "mocha tests/sentinel.e2e.test.js --timeout 60000"
+  },
+  "dependencies": {
+    "chai": "^4.5.0",
+    "chromedriver": "^131.0.0",
+    "exceljs": "^4.4.0",
+    "mocha": "^11.0.1",
+    "selenium-webdriver": "^4.27.0"
+  }
+}

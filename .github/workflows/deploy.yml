@@ -1,0 +1,199 @@
+name: SentinelAI Enterprise QA & Deploy
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: sentinelai-pages-deploy
+  cancel-in-progress: false
+
+jobs:
+  selenium-web-tests:
+    name: Selenium Web Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Build frontend & start FastAPI server
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend build
+          pip install -r backend/requirements.txt
+          cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001 &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+      - name: Run Selenium E2E tests
+        env:
+          TEST_BASE_URL: http://127.0.0.1:8001
+          HEADLESS: 'true'
+        run: |
+          npm install --prefix AutomationTesting/SeleniumWeb
+          npm --prefix AutomationTesting/SeleniumWeb test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selenium-results
+          path: |
+            AutomationTesting/Test_Results/Web/
+            AutomationTesting/SeleniumWeb/screenshots/
+
+  appium-mobile-tests:
+    name: Appium Mobile Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Build Android Debug APK
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend android:sync
+          echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > frontend/android/local.properties
+          chmod +x frontend/android/gradlew
+          cd frontend/android && bash ./gradlew assembleDebug -Dorg.gradle.java.home="$JAVA_HOME" --no-daemon
+      - name: Run Appium Mobile Tests on Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          profile: Nexus 6
+          script: |
+            npm install --prefix AutomationTesting/AppiumMobile
+            adb install -r frontend/android/app/build/outputs/apk/debug/app-debug.apk
+            npx --prefix AutomationTesting/AppiumMobile appium --log-level warn > /tmp/appium.log 2>&1 &
+            for _ in $(seq 1 30); do
+              if curl -sf http://127.0.0.1:4723/status >/dev/null; then break; fi
+              sleep 1
+            done
+            APK_PATH="$PWD/frontend/android/app/build/outputs/apk/debug/app-debug.apk" npm --prefix AutomationTesting/AppiumMobile test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: appium-results
+          path: |
+            frontend/android/app/build/outputs/apk/debug/app-debug.apk
+            AutomationTesting/Test_Results/Android/
+            AutomationTesting/AppiumMobile/screenshots/
+
+  load-tests:
+    name: Load Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: grafana/setup-k6-action@v1
+      - name: Start FastAPI backend & run 100-VU 1m load test
+        run: |
+          pip install -r backend/requirements.txt
+          cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001 &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          cd ..
+          BACKEND_URL=http://127.0.0.1:8001 k6 run --summary-export=backend/summary.json AutomationTesting/PerformanceTesting/load-test.js
+          node AutomationTesting/PerformanceTesting/parse-results.js backend/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: load-results
+          path: AutomationTesting/Test_Results/Performance/
+
+  dast-security-tests:
+    name: DAST Security Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Run DAST & Dependency Security Gate
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend build
+          pip install -r backend/requirements.txt
+          cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001 &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          cd ..
+          BACKEND_URL=http://127.0.0.1:8001 node AutomationTesting/SecurityTesting/dast/zap-baseline.js
+          node AutomationTesting/SecurityTesting/dependency/audit.js
+          node AutomationTesting/SecurityTesting/security-summary.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-results
+          path: AutomationTesting/Test_Results/Security/
+
+  bundle-reports:
+    name: Bundle Reports
+    needs: [selenium-web-tests, appium-mobile-tests, load-tests, dast-security-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/download-artifact@v4
+        with: { path: AutomationTesting/downloaded-artifacts }
+      - name: Consolidate results & generate Excel + HTML dashboards
+        run: |
+          mkdir -p AutomationTesting/Test_Results/Web AutomationTesting/Test_Results/Android AutomationTesting/Test_Results/Performance AutomationTesting/Test_Results/Security AutomationTesting/Test_Results/Combined
+          cp -r AutomationTesting/downloaded-artifacts/selenium-results/* AutomationTesting/Test_Results/Web/ 2>/dev/null || true
+          cp -r AutomationTesting/downloaded-artifacts/appium-results/* AutomationTesting/Test_Results/Android/ 2>/dev/null || true
+          cp -r AutomationTesting/downloaded-artifacts/load-results/* AutomationTesting/Test_Results/Performance/ 2>/dev/null || true
+          cp -r AutomationTesting/downloaded-artifacts/security-results/* AutomationTesting/Test_Results/Security/ 2>/dev/null || true
+          npm install --prefix AutomationTesting exceljs
+          npm --prefix AutomationTesting run report:all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: final-qa-bundle
+          path: |
+            AutomationTesting/ExcelReports/final-testing-report.xlsx
+            AutomationTesting/Test_Results/Combined/
+
+  deploy:
+    name: Deploy
+    needs: [selenium-web-tests, appium-mobile-tests, load-tests, dast-security-tests, bundle-reports]
+    if: ${{ !cancelled() && needs.dast-security-tests.result == 'success' && needs.selenium-web-tests.result == 'success' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Build production frontend & inject report history
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend build
+      - uses: actions/download-artifact@v4
+        with:
+          name: final-qa-bundle
+          path: qa-bundle
+      - name: Stage latest & historical reports
+        run: |
+          mkdir -p frontend/dist/reports/latest "frontend/dist/reports/history/build-${{ github.run_number }}"
+          cp -r qa-bundle/* frontend/dist/reports/latest/ 2>/dev/null || true
+          cp -r qa-bundle/* "frontend/dist/reports/history/build-${{ github.run_number }}/" 2>/dev/null || true
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: frontend/dist }
+      - id: deployment
+        uses: actions/deploy-pages@v4
+        continue-on-error: true

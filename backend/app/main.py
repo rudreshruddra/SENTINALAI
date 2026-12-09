@@ -27,7 +27,11 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="SentinelAI API", version="1.0.0", lifespan=lifespan)
 settings = get_settings()
-allowed_origins = [origin.strip().rstrip("/") for origin in settings.cors_origins.split(",") if origin.strip()]
+allowed_origins = sorted({
+    *[origin.strip().rstrip("/") for origin in settings.cors_origins.split(",") if origin.strip()],
+    "http://localhost:8001",
+    "http://127.0.0.1:8001",
+})
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,

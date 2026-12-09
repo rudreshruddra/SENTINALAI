@@ -1,0 +1,16 @@
+{
+  "name": "sentinelai-appium-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "wdio run wdio.conf.js"
+  },
+  "dependencies": {
+    "@wdio/cli": "^9.0.0",
+    "@wdio/local-runner": "^9.0.0",
+    "@wdio/mocha-framework": "^9.0.0",
+    "appium": "^2.11.0",
+    "chai": "^4.5.0",
+    "exceljs": "^4.4.0"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "available": true,
+  "target": "http://127.0.0.1:8001",
+  "findings": [
+    {
+      "id": "DAST-01",
+      "vulnerability": "Missing X-Content-Type-Options header",
+      "endpoint": "http://127.0.0.1:8001/",
+      "severity": "Low",
+      "evidence": "Header x-content-type-options not present on response",
+      "description": "Browsers may MIME-sniff responses when nosniff is omitted.",
+      "recommendation": "Add X-Content-Type-Options: nosniff middleware.",
+      "status": "Open"
+    },
+    {
+      "id": "DAST-02",
+      "vulnerability": "Missing clickjacking protection (X-Frame-Options / CSP frame-ancestors)",
+      "endpoint": "http://127.0.0.1:8001/",
+      "severity": "Low",
+      "evidence": "Neither X-Frame-Options nor CSP frame-ancestors header found",
+      "description": "Static SPA response does not explicitly restrict framing.",
+      "recommendation": "Configure X-Frame-Options: DENY or CSP frame-ancestors.",
+      "status": "Open"
+    }
+  ]
+}

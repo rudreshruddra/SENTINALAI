@@ -1,0 +1,72 @@
+[
+  {
+    "testId": "WEB-001",
+    "module": "Landing",
+    "testCase": "Landing page renders cleanly",
+    "description": "Verify SentinelAI landing page loads with brand header and primary CTA.",
+    "preconditions": "Web server reachable at TEST_BASE_URL",
+    "testSteps": "1. Open / 2. Verify SentinelAI heading and Sign in link",
+    "expectedResult": "Landing page title and hero heading render",
+    "status": "PASS",
+    "durationMs": 1118,
+    "actualResult": "Landing page title and hero heading render",
+    "errorMessage": "",
+    "screenshot": ""
+  },
+  {
+    "testId": "WEB-002",
+    "module": "Authentication",
+    "testCase": "Protected route guard",
+    "description": "Verify visiting /app without a token redirects to /login.",
+    "preconditions": "localStorage cleared",
+    "testSteps": "1. Clear localStorage 2. Navigate to /app 3. Verify URL ends with /login",
+    "expectedResult": "Redirected to /login",
+    "status": "PASS",
+    "durationMs": 274,
+    "actualResult": "Redirected to /login",
+    "errorMessage": "",
+    "screenshot": ""
+  },
+  {
+    "testId": "WEB-003",
+    "module": "Authentication",
+    "testCase": "Invalid login rejection",
+    "description": "Verify invalid email/password shows an error message and stays on /login.",
+    "preconditions": "User is on /login",
+    "testSteps": "1. Open /login 2. Submit invalid credentials 3. Verify error message",
+    "expectedResult": "Error banner displayed on /login",
+    "status": "PASS",
+    "durationMs": 456,
+    "actualResult": "Error banner displayed on /login",
+    "errorMessage": "",
+    "screenshot": ""
+  },
+  {
+    "testId": "WEB-004",
+    "module": "Authentication",
+    "testCase": "Password recovery flow",
+    "description": "Verify /forgot-password renders email input and recovery button.",
+    "preconditions": "Web server running",
+    "testSteps": "1. Open /forgot-password 2. Verify heading",
+    "expectedResult": "Reset your password screen visible",
+    "status": "PASS",
+    "durationMs": 86,
+    "actualResult": "Reset your password screen visible",
+    "errorMessage": "",
+    "screenshot": ""
+  },
+  {
+    "testId": "WEB-005",
+    "module": "E2E Workspace",
+    "testCase": "Full registration and module navigation",
+    "description": "Register an official user account and verify all core workspace routes render.",
+    "preconditions": "Backend API running and reachable",
+    "testSteps": "1. Register unique official user 2. Wait for /app 3. Visit guard, contacts, threats, assistant, settings",
+    "expectedResult": "All protected workspace screens load without errors",
+    "status": "PASS",
+    "durationMs": 23341,
+    "actualResult": "All protected workspace screens load without errors",
+    "errorMessage": "",
+    "screenshot": ""
+  }
+]

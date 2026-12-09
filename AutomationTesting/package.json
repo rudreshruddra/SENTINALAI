@@ -1,0 +1,20 @@
+{
+  "name": "sentinelai-automation-testing",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Enterprise Web, Android, Performance, Security & Reporting Automation Suite for SentinelAI",
+  "scripts": {
+    "test:web": "npm --prefix SeleniumWeb test",
+    "test:android": "npm --prefix AppiumMobile test",
+    "test:load": "node PerformanceTesting/parse-results.js",
+    "test:security": "node SecurityTesting/dast/zap-baseline.js && node SecurityTesting/dependency/audit.js && node SecurityTesting/security-summary.js",
+    "test:all": "npm run test:web && npm run test:security",
+    "report:excel": "node ExcelReports/generateExcel.js",
+    "report:html": "node ExcelReports/generateHtml.js",
+    "report:all": "npm run report:excel && npm run report:html",
+    "build": "npm --prefix ../frontend run build"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0"
+  }
+}

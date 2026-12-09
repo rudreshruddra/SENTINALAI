@@ -1,0 +1,42 @@
+[
+  {
+    "buildId": "local-1796842181286",
+    "date": "2026-12-09T18:49:41.286Z",
+    "type": "Web + Android + Load + DAST",
+    "total": 5,
+    "passed": 5,
+    "failed": 0,
+    "duration": "25.27s",
+    "result": "PASS"
+  },
+  {
+    "buildId": "local-1796842015991",
+    "date": "2026-12-09T18:46:55.991Z",
+    "type": "Web + Android + Load + DAST",
+    "total": 5,
+    "passed": 4,
+    "failed": 1,
+    "duration": "17.73s",
+    "result": "FAIL"
+  },
+  {
+    "buildId": "local-1796841961768",
+    "date": "2026-12-09T18:46:01.768Z",
+    "type": "Web + Android + Load + DAST",
+    "total": 5,
+    "passed": 4,
+    "failed": 1,
+    "duration": "17.71s",
+    "result": "FAIL"
+  },
+  {
+    "buildId": "local-1796841880766",
+    "date": "2026-12-09T18:44:40.766Z",
+    "type": "Web + Android + Load + DAST",
+    "total": 5,
+    "passed": 4,
+    "failed": 1,
+    "duration": "18.84s",
+    "result": "FAIL"
+  }
+]

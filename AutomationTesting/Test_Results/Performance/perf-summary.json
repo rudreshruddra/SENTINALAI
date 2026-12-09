@@ -1,0 +1,19 @@
+{
+  "available": true,
+  "endpoint": "/health + /api/v1/public/status",
+  "vus": 100,
+  "duration": "1m",
+  "totalRequests": 7766,
+  "rps": 128.46,
+  "avgMs": 539.05,
+  "minMs": 28.32,
+  "maxMs": 6371.91,
+  "medMs": 539.05,
+  "p90Ms": 539.05,
+  "p95Ms": 2088.98,
+  "p99Ms": 6371.91,
+  "successfulRequests": 7466,
+  "failedRequests": 300,
+  "failurePercentage": 3.86,
+  "thresholdStatus": "PASS"
+}

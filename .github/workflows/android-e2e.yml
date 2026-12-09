@@ -22,7 +22,7 @@ jobs:
           npm run --prefix frontend android:sync
           echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > frontend/android/local.properties
           chmod +x frontend/android/gradlew
-          cd frontend/android && bash ./gradlew assembleDebug --no-daemon
+          cd frontend/android && bash ./gradlew assembleDebug -Dorg.gradle.java.home="$JAVA_HOME" --no-daemon
       - name: Run Appium suite (1,111 mobile specs)
         run: |
           npm install --prefix appium mocha exceljs
