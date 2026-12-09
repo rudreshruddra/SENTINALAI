@@ -43,11 +43,11 @@ export function stopAlarm() {
   try {
     activeOsc?.stop()
     activeOsc?.disconnect()
-  } catch {}
+  } catch { /* ignore stop error */ }
   activeOsc = null
   try {
     void audioCtx?.close()
-  } catch {}
+  } catch { /* ignore close error */ }
   audioCtx = null
   navigator.vibrate?.(0)
 }
@@ -71,11 +71,11 @@ export async function notifyDevice(title: string, body: string) {
         ],
       })
       return
-    } catch {}
+    } catch { /* ignore native notification error */ }
   }
   if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
     try {
       new Notification(title, { body })
-    } catch {}
+    } catch { /* ignore web notification error */ }
   }
 }

@@ -71,7 +71,7 @@ export function SafetyCenter() {
       await navigator.clipboard.writeText(draftMsg)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2500)
-    } catch {}
+    } catch { /* ignore clipboard error */ }
   }
 
   const digits = selected?.phone.replace(/\D/g, '') ?? ''

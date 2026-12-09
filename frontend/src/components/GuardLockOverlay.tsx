@@ -237,7 +237,7 @@ export function GuardLockOverlay({
           form.append('file', new File([blob], 'duress.jpg', { type: 'image/jpeg' }))
         }
       }
-    } catch {}
+    } catch { /* ignore camera error */ }
     await api.post('/guard/duress-beacon', form).catch(() => {})
   }, [acquireStream])
 

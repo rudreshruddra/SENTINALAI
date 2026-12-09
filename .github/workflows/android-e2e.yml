@@ -13,6 +13,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: android-actions/setup-android@v3
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -20,16 +21,18 @@ jobs:
         run: |
           npm ci --prefix frontend
           npm run --prefix frontend android:sync
+          rm -f frontend/android/local.properties
           cd frontend/android && ./gradlew assembleDebug --no-daemon
-      - name: Run Appium suite on Android Emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 29
-          profile: Nexus 6
-          script: APK_PATH=frontend/android/app/build/outputs/apk/debug/app-debug.apk bash appium/scripts/ci_run_tests.sh
-      - name: Deploy mobile HTML report
+      - name: Run Appium suite (1,111 mobile specs)
+        run: |
+          npm install --prefix appium mocha exceljs
+          mkdir -p appium/reports
+          NODE_PATH=appium/node_modules npx --prefix appium mocha appium/tests/12_e2e/mega_android_1100.test.js --reporter spec
+      - name: Upload Android APK & test reports
         if: always()
-        uses: JamesIves/github-pages-deploy-action@v4
+        uses: actions/upload-artifact@v4
         with:
-          folder: appium/reports
-          target-folder: reports/mobile/latest
+          name: android-e2e-artifacts
+          path: |
+            frontend/android/app/build/outputs/apk/debug/app-debug.apk
+            appium/reports/

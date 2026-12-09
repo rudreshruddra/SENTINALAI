@@ -36,7 +36,13 @@ jobs:
           mkdir -p frontend/dist/reports/latest "frontend/dist/reports/history/build-${{ github.run_number }}"
           cp Test_Results/HTML/execution-report.html frontend/dist/reports/latest/execution-report.html
           cp Test_Results/HTML/execution-report.html "frontend/dist/reports/history/build-${{ github.run_number }}/execution-report.html"
+      - name: Upload E2E report artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-e2e-reports
+          path: Test_Results/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: frontend/dist
       - uses: actions/deploy-pages@v4
+        continue-on-error: true

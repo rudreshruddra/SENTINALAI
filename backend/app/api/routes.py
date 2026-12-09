@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from app.core.config import BACKEND_DIR
-from app.core.security import current_user, user_from_token
+from app.core.security import current_user, websocket_user_id
 from app.database import SessionLocal, get_db
 from app.models import BrowserDeviceState, BrowserStateMetric, Device, EventAcknowledgement, Geofence, GuardSettings, LiveLocationState, NotificationPreference, SecurityEvent, TrustedContact, User, UserProfile
 from app.schemas import AskIn, BrowserConnectIn, BrowserSyncIn, ContactIn, DashboardOut, DeviceIn, DeviceUpdateIn, GeofenceIn, LocationUpdateIn, NotificationIn, ProfileIn
@@ -18,6 +18,7 @@ from app.services.notify import record_event
 from app.services.realtime import hub
 
 router = APIRouter()
+HEARTBEAT_SECONDS = 20
 UPLOAD_DIR = BACKEND_DIR / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
@@ -57,22 +58,26 @@ async def upload_avatar(file: UploadFile = File(...), user: User = Depends(curre
     if guard:
         guard.owner_face_path = profile.avatar_path
     db.commit(); return {"avatar_path": profile.avatar_path}
+def compute_account_score(db: Session, user_id: int) -> tuple[int, list[Device], int]:
+    devices = list(db.scalars(select(Device).where(Device.user_id == user_id)).all())
+    if not devices:
+        return 0, devices, 0
+    acknowledged = select(EventAcknowledgement.event_id).where(EventAcknowledgement.user_id == user_id)
+    unresolved = db.scalar(
+        select(func.count(SecurityEvent.id)).where(SecurityEvent.user_id == user_id, SecurityEvent.id.not_in(acknowledged))
+    ) or 0
+    score = max(0, 100 - int(unresolved) * 12 - sum(d.risk_score for d in devices))
+    return score, devices, int(unresolved)
+
 @router.get("/dashboard", response_model=DashboardOut)
 def dashboard(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    devices = list(db.scalars(select(Device).where(Device.user_id == user.id)).all())
-    acknowledged = set(db.scalars(select(EventAcknowledgement.event_id).where(EventAcknowledgement.user_id == user.id)).all())
-    all_events = list(db.scalars(select(SecurityEvent).where(SecurityEvent.user_id == user.id).order_by(SecurityEvent.occurred_at.desc()).limit(50)).all())
-    unresolved_events = [event for event in all_events if event.id not in acknowledged]
-    events = all_events[:8]
+    score, devices, unresolved = compute_account_score(db, user.id)
+    events = list(db.scalars(select(SecurityEvent).where(SecurityEvent.user_id == user.id).order_by(SecurityEvent.occurred_at.desc()).limit(8)).all())
     if not devices:
         score, label, recommendations = 0, "Add a device to calculate your score", ["Add the device you want to track", "Add a trusted contact for recovery"]
     else:
-        weights = {"low": 4, "medium": 10, "high": 18, "critical": 25}
-        penalty = sum(weights.get(event.severity, 8) for event in unresolved_events)
-        score = max(0, min(100, 100 - penalty - sum(d.risk_score for d in devices)))
-        unresolved = len(unresolved_events)
         label = "No unresolved activity" if unresolved == 0 else f"{unresolved} item{'s' if unresolved != 1 else ''} need review"
-        recommendations = ["Review each item in the security inbox"] if unresolved else ["No action is currently required"]
+        recommendations = ["Review each item in Threat detection"] if unresolved else ["No action is currently required"]
     return {"score": score, "score_label": label, "devices": [{"id": d.id, "name": d.name, "platform": d.platform, "status": d.status, "risk_score": d.risk_score, "last_seen": d.last_seen} for d in devices], "events": events, "recommendations": recommendations}
 @router.post("/devices")
 def add_device(body: DeviceIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -246,30 +251,39 @@ async def create_safety_check(background: BackgroundTasks, user: User = Depends(
     return {"event_id":event.id,"contacts_ready":len(contacts),"location_summary":location_text}
 @router.post("/ai/ask")
 async def ask_ai(body: AskIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    devices = list(db.scalars(select(Device).where(Device.user_id == user.id)).all()); score = max(0, 100 - round(sum(d.risk_score for d in devices) / max(1, len(devices))))
+    score, _, _ = compute_account_score(db, user.id)
     response = await AIService().ask(body.message, score, history=body.history)
     return {"answer": response, "score": score}
 @router.post("/ai/live-briefing")
 async def live_briefing(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    devices = list(db.scalars(select(Device).where(Device.user_id == user.id)).all())
+    score, devices, _ = compute_account_score(db, user.id)
     events = list(db.scalars(select(SecurityEvent).where(SecurityEvent.user_id == user.id).order_by(SecurityEvent.occurred_at.desc()).limit(5)).all())
-    states = list(db.scalars(select(BrowserDeviceState).where(BrowserDeviceState.user_id == user.id).order_by(BrowserDeviceState.updated_at.desc()).limit(1)).all())
-    score = 0 if not devices else max(0, 100 - len(events) * 12 - sum(device.risk_score for device in devices))
-    browser_context = "No connected device session." if not states else f"Device session is {'online' if states[0].online else 'offline'}, battery {states[0].battery_percent if states[0].battery_percent is not None else 'unavailable'}%, network {states[0].network_type}."
+    states = list(db.scalars(select(BrowserDeviceState).join(Device, Device.id == BrowserDeviceState.device_id).where(BrowserDeviceState.user_id == user.id, Device.user_id == user.id).order_by(BrowserDeviceState.updated_at.desc()).limit(1)).all())
+    browser_context = "No connected browser session." if not states else f"Browser is {'online' if states[0].online else 'offline'}, battery {states[0].battery_percent if states[0].battery_percent is not None else 'unavailable'}%, network {states[0].network_type}."
     event_context = "; ".join(f"{event.severity}: {event.title}" for event in events) or "No recorded security events."
     question = f"Give a concise live security briefing using only this account data. Devices: {len(devices)}. {browser_context} Recent events: {event_context}. State what is known, what is unknown, and the single best next action."
     return {"answer": await AIService().ask(question, score), "score": score, "generated_at": datetime.now(timezone.utc)}
 @router.websocket("/ws")
 async def websocket_feed(ws: WebSocket, token: str = Query(...)):
-    db = SessionLocal()
-    try: user = user_from_token(token, db); identity = (user.id, bool(user.is_admin)) if user else None
-    finally: db.close()
-    if not identity:
+    user_id = await run_in_threadpool(websocket_user_id, token)
+    if not user_id:
         await ws.close(code=1008); return
-    await hub.connect(ws, identity[0], identity[1])
+    await hub.connect(ws, user_id)
+    receive_task = asyncio.create_task(ws.receive())
     try:
         while True:
-            await asyncio.sleep(20)
-            await ws.send_json({"type": "heartbeat", "at": datetime.now(timezone.utc).isoformat()})
-    except (WebSocketDisconnect, RuntimeError): pass
-    finally: hub.disconnect(ws)
+            heartbeat_task = asyncio.create_task(asyncio.sleep(HEARTBEAT_SECONDS))
+            done, _ = await asyncio.wait({receive_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED)
+            if receive_task in done:
+                heartbeat_task.cancel()
+                message = receive_task.result()
+                if message.get("type") == "websocket.disconnect":
+                    break
+                receive_task = asyncio.create_task(ws.receive())
+            else:
+                await ws.send_json({"type": "heartbeat", "at": datetime.now(timezone.utc).isoformat()})
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        receive_task.cancel()
+        hub.disconnect(ws)

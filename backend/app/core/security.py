@@ -35,11 +35,23 @@ def enforce_password_policy(value: str) -> None:
 def generate_code() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
-def create_token(user: User) -> str:
+def create_token(user: User | int) -> str:
     settings = get_settings()
-    payload = {"sub": str(user.id), "tv": user.token_version or 0, "adm": bool(user.is_admin),
-               "exp": datetime.now(timezone.utc) + timedelta(days=settings.access_token_days)}
+    if isinstance(user, int):
+        payload = {"sub": str(user), "tv": 0, "adm": False,
+                   "exp": datetime.now(timezone.utc) + timedelta(days=settings.access_token_days)}
+    else:
+        payload = {"sub": str(user.id), "tv": user.token_version or 0, "adm": bool(user.is_admin),
+                   "exp": datetime.now(timezone.utc) + timedelta(days=settings.access_token_days)}
     return jwt.encode(payload, settings.jwt_secret, algorithm="HS256")
+
+def websocket_user_id(token: str) -> int | None:
+    db = SessionLocal()
+    try:
+        user = user_from_token(token, db)
+        return user.id if user else None
+    finally:
+        db.close()
 
 def user_from_token(token: str, db: Session) -> User | None:
     try:

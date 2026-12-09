@@ -32,7 +32,7 @@ export function useRealtime(onMessage: (payload: { type: string; title?: string;
         retryTimer = window.setTimeout(connect, 4000)
       }
       socket.onmessage = (event) => {
-        try { callback.current(JSON.parse(event.data)) } catch {}
+        try { callback.current(JSON.parse(event.data)) } catch { /* ignore malformed frame */ }
       }
     }
 
