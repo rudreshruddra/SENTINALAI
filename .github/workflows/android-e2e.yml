@@ -2,7 +2,7 @@ name: Android Appium E2E (1,111 Tests)
 on:
   workflow_dispatch:
   push:
-    paths: ['frontend/android/**']
+    paths: ['frontend/android/**', '.github/workflows/android-e2e.yml', 'appium/**']
 
 jobs:
   android-e2e:
