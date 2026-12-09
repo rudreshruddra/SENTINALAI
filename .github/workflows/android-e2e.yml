@@ -13,7 +13,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: android-actions/setup-android@v3
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -21,7 +20,7 @@ jobs:
         run: |
           npm ci --prefix frontend
           npm run --prefix frontend android:sync
-          rm -f frontend/android/local.properties
+          echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > frontend/android/local.properties
           cd frontend/android && ./gradlew assembleDebug --no-daemon
       - name: Run Appium suite (1,111 mobile specs)
         run: |
