@@ -74,7 +74,10 @@ export function LiveProtection() {
     let battery: number | undefined
     try {
       battery = extras.getBattery ? Math.round((await extras.getBattery()).level * 100) : undefined
-    } catch {}
+    } catch {
+      // Battery access is optional; keep syncing without an unavailable reading.
+      battery = undefined
+    }
     try {
       await api.post(`/devices/${deviceId}/browser-sync`, {
         online,

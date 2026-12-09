@@ -7,7 +7,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 from app.core.config import get_settings
-from app.database import get_db
+from app.database import SessionLocal, get_db
 from app.models import User
 
 pwd = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")

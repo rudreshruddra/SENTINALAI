@@ -4,7 +4,8 @@ from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
 from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
-from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from app.core.config import BACKEND_DIR
 from app.core.security import current_user, user_from_token
@@ -121,7 +122,7 @@ def browser_status(device_id: int, user: User = Depends(current_user), db: Sessi
     return {"online":state.online,"battery_percent":state.battery_percent,"network_type":state.network_type,"updated_at":state.updated_at}
 @router.get("/dashboard/metrics")
 def dashboard_metrics(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    metrics = list(db.scalars(select(BrowserStateMetric).where(BrowserStateMetric.user_id == user.id).order_by(BrowserStateMetric.captured_at.desc()).limit(90)).all())
+    metrics = list(db.scalars(select(BrowserStateMetric).join(Device, Device.id == BrowserStateMetric.device_id).where(BrowserStateMetric.user_id == user.id, Device.user_id == user.id).order_by(BrowserStateMetric.captured_at.desc()).limit(90)).all())
     return [{"captured_at":item.captured_at,"online":1 if item.online else 0,"battery_percent":item.battery_percent,"network_type":item.network_type} for item in reversed(metrics)]
 @router.get("/contacts")
 def contacts(user: User = Depends(current_user), db: Session = Depends(get_db)): return list(db.scalars(select(TrustedContact).where(TrustedContact.user_id == user.id)).all())
@@ -221,7 +222,7 @@ async def check_location(body: LocationUpdateIn, background: BackgroundTasks, us
 @router.get("/security/live-context")
 def live_security_context(user: User = Depends(current_user), db: Session = Depends(get_db)):
     contacts = list(db.scalars(select(TrustedContact).where(TrustedContact.user_id == user.id)).all())
-    browser = db.scalar(select(BrowserDeviceState).where(BrowserDeviceState.user_id == user.id).order_by(BrowserDeviceState.updated_at.desc()))
+    browser = db.scalar(select(BrowserDeviceState).join(Device, Device.id == BrowserDeviceState.device_id).where(BrowserDeviceState.user_id == user.id, Device.user_id == user.id).order_by(BrowserDeviceState.updated_at.desc()))
     location = db.scalar(select(LiveLocationState).where(LiveLocationState.user_id == user.id))
     now_time = datetime.now(timezone.utc)
     location_fresh = False
