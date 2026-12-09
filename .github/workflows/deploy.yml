@@ -26,22 +26,22 @@ jobs:
         with: { node-version: '22' }
       - uses: browser-actions/setup-chrome@v1
         with: { install-chromedriver: true }
-      - name: Build frontend & start FastAPI server
+      - name: Build frontend & install dependencies
         run: |
           npm ci --prefix frontend && npm run --prefix frontend build
           pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting/SeleniumWeb
+      - name: Start FastAPI server & run Selenium E2E tests
+        env:
+          TEST_BASE_URL: http://127.0.0.1:8001
+          HEADLESS: 'true'
+        run: |
           (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
           for _ in $(seq 1 25); do
             if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
             sleep 1
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
-      - name: Run Selenium E2E tests
-        env:
-          TEST_BASE_URL: http://127.0.0.1:8001
-          HEADLESS: 'true'
-        run: |
-          npm install --prefix AutomationTesting/SeleniumWeb
           npm --prefix AutomationTesting/SeleniumWeb test
       - uses: actions/upload-artifact@v4
         if: always()
