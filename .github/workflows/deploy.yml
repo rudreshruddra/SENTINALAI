@@ -24,15 +24,18 @@ jobs:
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
+      - uses: browser-actions/setup-chrome@v1
+        with: { install-chromedriver: true }
       - name: Build frontend & start FastAPI server
         run: |
           npm ci --prefix frontend && npm run --prefix frontend build
           pip install -r backend/requirements.txt
-          cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001 &
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
           for _ in $(seq 1 25); do
             if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
             sleep 1
           done
+          curl -sf http://127.0.0.1:8001/health >/dev/null
       - name: Run Selenium E2E tests
         env:
           TEST_BASE_URL: http://127.0.0.1:8001
@@ -70,12 +73,14 @@ jobs:
           profile: Nexus 6
           script: |
             npm install --prefix AutomationTesting/AppiumMobile
+            npx --prefix AutomationTesting/AppiumMobile appium driver install uiautomator2 || true
             adb install -r frontend/android/app/build/outputs/apk/debug/app-debug.apk
             npx --prefix AutomationTesting/AppiumMobile appium --log-level warn > /tmp/appium.log 2>&1 &
             for _ in $(seq 1 30); do
               if curl -sf http://127.0.0.1:4723/status >/dev/null; then break; fi
               sleep 1
             done
+            curl -sf http://127.0.0.1:4723/status >/dev/null
             APK_PATH="$PWD/frontend/android/app/build/outputs/apk/debug/app-debug.apk" npm --prefix AutomationTesting/AppiumMobile test
       - uses: actions/upload-artifact@v4
         if: always()
@@ -99,12 +104,12 @@ jobs:
       - name: Start FastAPI backend & run 100-VU 1m load test
         run: |
           pip install -r backend/requirements.txt
-          cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001 &
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
           for _ in $(seq 1 25); do
             if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
             sleep 1
           done
-          cd ..
+          curl -sf http://127.0.0.1:8001/health >/dev/null
           BACKEND_URL=http://127.0.0.1:8001 k6 run --summary-export=backend/summary.json AutomationTesting/PerformanceTesting/load-test.js
           node AutomationTesting/PerformanceTesting/parse-results.js backend/summary.json
       - uses: actions/upload-artifact@v4
@@ -126,12 +131,12 @@ jobs:
         run: |
           npm ci --prefix frontend && npm run --prefix frontend build
           pip install -r backend/requirements.txt
-          cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001 &
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
           for _ in $(seq 1 25); do
             if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
             sleep 1
           done
-          cd ..
+          curl -sf http://127.0.0.1:8001/health >/dev/null
           BACKEND_URL=http://127.0.0.1:8001 node AutomationTesting/SecurityTesting/dast/zap-baseline.js
           node AutomationTesting/SecurityTesting/dependency/audit.js
           node AutomationTesting/SecurityTesting/security-summary.js
