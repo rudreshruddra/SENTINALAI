@@ -1,0 +1,127 @@
+{
+  "timestamp": "2026-12-10T13:48:27.024Z",
+  "total": 17,
+  "passed": 17,
+  "failed": 0,
+  "results": [
+    {
+      "id": "V4-001",
+      "module": "Health",
+      "name": "Health endpoint reports SentinelAI 4.0 edition",
+      "status": "PASSED",
+      "duration_ms": 77
+    },
+    {
+      "id": "V4-002",
+      "module": "Auth",
+      "name": "Register and authenticate primary owner & secondary tenant",
+      "status": "PASSED",
+      "duration_ms": 283
+    },
+    {
+      "id": "V4-003",
+      "module": "Overview",
+      "name": "GET /v4/overview returns real live aggregated metrics",
+      "status": "PASSED",
+      "duration_ms": 73
+    },
+    {
+      "id": "V4-004",
+      "module": "Module 1: Threat AI",
+      "name": "Run behavioral threat analysis returns explainable 0-100 score",
+      "status": "PASSED",
+      "duration_ms": 19
+    },
+    {
+      "id": "V4-005",
+      "module": "Module 1: Threat AI",
+      "name": "Threat history records trend entries",
+      "status": "PASSED",
+      "duration_ms": 8
+    },
+    {
+      "id": "V4-006",
+      "module": "Module 2: Crime Scene",
+      "name": "Create forensic case correlates timeline & separates facts vs AI",
+      "status": "PASSED",
+      "duration_ms": 32
+    },
+    {
+      "id": "V4-007",
+      "module": "Module 2: Crime Scene",
+      "name": "Forensic report endpoint enforces tenant isolation (IDOR check)",
+      "status": "PASSED",
+      "duration_ms": 17
+    },
+    {
+      "id": "V4-008",
+      "module": "Module 3: Evidence Vault",
+      "name": "Upload evidence seals SHA-256 hash & HMAC manifest signature",
+      "status": "PASSED",
+      "duration_ms": 31
+    },
+    {
+      "id": "V4-009",
+      "module": "Module 3: Evidence Vault",
+      "name": "Verify SHA-256 integrity and inspect chain-of-custody ledger",
+      "status": "PASSED",
+      "duration_ms": 97
+    },
+    {
+      "id": "V4-010",
+      "module": "Module 4: Guardian Network",
+      "name": "Register device, list trust registry, update trust, and broadcast alert",
+      "status": "PASSED",
+      "duration_ms": 116
+    },
+    {
+      "id": "V4-011",
+      "module": "Module 5: Offline Intel",
+      "name": "Batch offline sync deduplicates repeated client_event_id",
+      "status": "PASSED",
+      "duration_ms": 36
+    },
+    {
+      "id": "V4-012",
+      "module": "Module 6: Emergency Defense",
+      "name": "Trigger HIGH lockdown and clear via owner recovery code",
+      "status": "PASSED",
+      "duration_ms": 231
+    },
+    {
+      "id": "V4-013",
+      "module": "Module 7: Privacy Leak Detector",
+      "name": "Run privacy scan detects real configuration & permission risks",
+      "status": "PASSED",
+      "duration_ms": 41
+    },
+    {
+      "id": "V4-014",
+      "module": "Module 8: Dynamic Trust Score",
+      "name": "Evaluate guest trust scores cleanly",
+      "status": "PASSED",
+      "duration_ms": 12
+    },
+    {
+      "id": "V4-015",
+      "module": "Module 9: Decoy Environment",
+      "name": "Opt-in decoy workspace isolates real data & logs access alert",
+      "status": "PASSED",
+      "duration_ms": 164
+    },
+    {
+      "id": "V4-016",
+      "module": "Module 10: Safety Journey",
+      "name": "Create journey, check-in, revoke GPS, and complete safely",
+      "status": "PASSED",
+      "duration_ms": 126
+    },
+    {
+      "id": "V4-017",
+      "module": "Security",
+      "name": "Unauthenticated access to all v4 modules returns 401",
+      "status": "PASSED",
+      "duration_ms": 35
+    }
+  ]
+}

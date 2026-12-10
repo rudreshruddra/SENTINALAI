@@ -1,0 +1,28 @@
+[
+  {
+    "buildId": "LOCAL-1796883132888",
+    "executionDate": "2026-12-10T06:12:12.888Z",
+    "totalDefined": 1000,
+    "executed": 750,
+    "passed": 750,
+    "failed": 0,
+    "skipped": 0,
+    "blocked": 250,
+    "passPct": "75%",
+    "avgDurationMs": 71.55,
+    "approvalStatus": "NOT APPROVED: One or more mandatory quality gates failed or remain unverified."
+  },
+  {
+    "buildId": "LOCAL-1796883081467",
+    "executionDate": "2026-12-10T06:11:21.467Z",
+    "totalDefined": 1000,
+    "executed": 400,
+    "passed": 400,
+    "failed": 0,
+    "skipped": 0,
+    "blocked": 600,
+    "passPct": "40%",
+    "avgDurationMs": 108.14,
+    "approvalStatus": "NOT APPROVED: One or more mandatory quality gates failed or remain unverified."
+  }
+]

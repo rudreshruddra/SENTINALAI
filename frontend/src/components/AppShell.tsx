@@ -1,7 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  AlertOctagon,
   Bell,
+  BrainCircuit,
   Clock,
+  CloudOff,
+  Compass,
+  Eye,
+  EyeOff,
+  FileKey2,
+  FileSearch,
   HeartPulse,
   LayoutDashboard,
   Lock,
@@ -13,6 +21,7 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  UserCheck,
   UserPlus,
   Users,
 } from 'lucide-react'
@@ -54,6 +63,19 @@ const userNav = [
   [Users, 'Contacts', '/app/contacts'],
   [MessageSquareText, 'Assistant', '/app/assistant'],
   [Settings, 'Settings', '/app/settings'],
+] as const
+
+const v4Nav = [
+  [BrainCircuit, 'AI Threat Intel', '/app/v4/threats'],
+  [FileSearch, 'Crime Scene', '/app/v4/investigations'],
+  [FileKey2, 'Evidence Vault', '/app/v4/vault'],
+  [Radio, 'Guardian Net', '/app/v4/network'],
+  [CloudOff, 'Offline Intel', '/app/v4/offline'],
+  [AlertOctagon, 'Emergency', '/app/v4/emergency'],
+  [Eye, 'Privacy Audit', '/app/v4/privacy'],
+  [UserCheck, 'Trust Score', '/app/v4/trust'],
+  [EyeOff, 'Decoy Mode', '/app/v4/decoy'],
+  [Compass, 'Safety Journey', '/app/v4/journey'],
 ] as const
 
 const itemClass = (active: boolean) =>
@@ -494,7 +516,7 @@ export function AppShell() {
       </header>
 
       <div className="mx-auto flex max-w-7xl">
-        <aside className="sticky top-16 hidden h-[calc(100vh-4rem)] w-56 shrink-0 flex-col justify-between border-r border-orange-200/15 p-4 md:flex">
+        <aside className="sticky top-16 hidden h-[calc(100vh-4rem)] w-56 shrink-0 flex-col justify-between overflow-y-auto border-r border-orange-200/15 p-4 md:flex">
           <div>
             <p className="mb-2 px-3 text-[10px] font-semibold tracking-widest text-slate-500">USER WORKSPACE</p>
             {userNav.map(([Icon, label, path]) => (
@@ -503,15 +525,33 @@ export function AppShell() {
                 to={path}
                 end={path === '/app'}
                 className={({ isActive }) =>
-                  `mb-1 flex items-center gap-3 rounded-md px-3 py-2.5 text-sm ${
+                  `mb-1 flex items-center gap-3 rounded-md px-3 py-2 text-sm ${
                     isActive ? 'bg-cyan/15 text-cyan' : 'text-slate-400 hover:bg-white/5 hover:text-white'
                   }`
                 }
               >
-                <Icon size={17} />
+                <Icon size={16} />
                 {label}
               </NavLink>
             ))}
+
+            <div className="mt-4 border-t border-orange-200/15 pt-3">
+              <p className="mb-2 px-3 text-[10px] font-semibold tracking-widest text-amber-400/90">SENTINELAI 4.0</p>
+              {v4Nav.map(([Icon, label, path]) => (
+                <NavLink
+                  key={path}
+                  to={path}
+                  className={({ isActive }) =>
+                    `mb-1 flex items-center gap-3 rounded-md px-3 py-2 text-xs font-medium ${
+                      isActive ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                    }`
+                  }
+                >
+                  <Icon size={15} />
+                  {label}
+                </NavLink>
+              ))}
+            </div>
 
             {isAdmin && (
               <div className="mt-5 border-t border-orange-200/15 pt-4">
@@ -668,6 +708,12 @@ export function AppShell() {
         <div className="flex gap-1 overflow-x-auto pb-1">
           {userNav.map(([Icon, label, path]) => (
             <NavLink key={path} to={path} end={path === '/app'} className={({ isActive }) => itemClass(isActive)}>
+              <Icon size={18} />
+              <span>{label}</span>
+            </NavLink>
+          ))}
+          {v4Nav.map(([Icon, label, path]) => (
+            <NavLink key={path} to={path} className={({ isActive }) => itemClass(isActive)}>
               <Icon size={18} />
               <span>{label}</span>
             </NavLink>
