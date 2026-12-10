@@ -336,20 +336,37 @@ export function AppShell() {
   const onRealtime = useCallback(
     (payload: { type: string; title?: string; description?: string; severity?: string; path?: string }) => {
       if (payload.type === 'state_sync') {
-        void client.invalidateQueries({ queryKey: ['guard'] })
-        void client.invalidateQueries({ queryKey: ['guard-grants'] })
-        void client.invalidateQueries({ queryKey: ['guard-incidents'] })
-        void client.invalidateQueries({ queryKey: ['guard-map-status'] })
-        void client.invalidateQueries({ queryKey: ['guard-logs'] })
-        void client.invalidateQueries({ queryKey: ['dashboard'] })
-        void client.invalidateQueries({ queryKey: ['devices'] })
-        void client.invalidateQueries({ queryKey: ['contacts'] })
-        void client.invalidateQueries({ queryKey: ['geofences'] })
-        void client.invalidateQueries({ queryKey: ['alerts'] })
-        void client.invalidateQueries({ queryKey: ['activity'] })
-        void client.invalidateQueries({ queryKey: ['live-context'] })
-        void client.invalidateQueries({ queryKey: ['me'] })
-        void client.invalidateQueries({ queryKey: ['prefs'] })
+        const p = payload.path || ''
+        if (p.includes('/guard/incidents')) {
+          void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+          void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+        } else if (p.includes('/guard/grants') || p.includes('/guard/quick-handoff')) {
+          void client.invalidateQueries({ queryKey: ['guard-grants'] })
+          void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+          void client.invalidateQueries({ queryKey: ['geofences'] })
+        } else if (p.includes('/guard/logs')) {
+          void client.invalidateQueries({ queryKey: ['guard-logs'] })
+        } else if (p.includes('/guard')) {
+          void client.invalidateQueries({ queryKey: ['guard'] })
+          void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+        } else if (p.includes('/contacts')) {
+          void client.invalidateQueries({ queryKey: ['contacts'] })
+        } else if (p.includes('/geofences') || p.includes('/location')) {
+          void client.invalidateQueries({ queryKey: ['geofences'] })
+          void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+          void client.invalidateQueries({ queryKey: ['live-context'] })
+        } else if (p.includes('/devices')) {
+          void client.invalidateQueries({ queryKey: ['devices'] })
+          void client.invalidateQueries({ queryKey: ['dashboard'] })
+        } else if (p.includes('/alerts')) {
+          void client.invalidateQueries({ queryKey: ['alerts'] })
+        } else if (p.includes('/preferences') || p.includes('/me')) {
+          void client.invalidateQueries({ queryKey: ['me'] })
+          void client.invalidateQueries({ queryKey: ['prefs'] })
+        } else {
+          void client.invalidateQueries({ queryKey: ['dashboard'] })
+          void client.invalidateQueries({ queryKey: ['alerts'] })
+        }
         return
       }
       if (payload.type === 'security_alert' || payload.type === 'admin_alert') {

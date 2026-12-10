@@ -329,14 +329,23 @@ export function DeviceGuard() {
 
   const revokeGrant = useMutation({
     mutationFn: (id: number) => api.delete(`/guard/grants/${id}`),
+    onMutate: async (id: number) => {
+      await client.cancelQueries({ queryKey: ['guard-grants'] })
+      const prev = client.getQueryData<AccessGrant[]>(['guard-grants'])
+      client.setQueryData<AccessGrant[]>(['guard-grants'], (old) =>
+        (old || []).map((g) => (g.id === id ? { ...g, active: false } : g)),
+      )
+      return { prev }
+    },
+    onError: (_e, _id, ctx) => {
+      if (ctx?.prev) client.setQueryData(['guard-grants'], ctx.prev)
+    },
     onSuccess: () => {
       setAnchorLabel('')
       setFeedback({ kind: 'ok', text: 'Access revoked and saved venue/location cleared.' })
       void client.invalidateQueries({ queryKey: ['guard-grants'] })
       void client.invalidateQueries({ queryKey: ['guard-map-status'] })
-      void client.invalidateQueries({ queryKey: ['guard-logs'] })
       void client.invalidateQueries({ queryKey: ['geofences'] })
-      void client.invalidateQueries({ queryKey: ['live-context'] })
       void client.invalidateQueries({ queryKey: ['guard'] })
     },
   })
@@ -373,6 +382,16 @@ export function DeviceGuard() {
 
   const purgeGrant = useMutation({
     mutationFn: (id: number) => api.delete(`/guard/grants/${id}/purge`),
+    onMutate: async (id: number) => {
+      await client.cancelQueries({ queryKey: ['guard-grants'] })
+      const prev = client.getQueryData<AccessGrant[]>(['guard-grants'])
+      client.setQueryData<AccessGrant[]>(['guard-grants'], (old) => (old || []).filter((g) => g.id !== id))
+      return { prev }
+    },
+    onError: (err, _id, ctx) => {
+      if (ctx?.prev) client.setQueryData(['guard-grants'], ctx.prev)
+      setFeedback({ kind: 'err', text: apiError(err, 'Could not delete person record.') })
+    },
     onSuccess: () => {
       setFeedback({ kind: 'ok', text: 'Person record and associated venue permanently deleted.' })
       void client.invalidateQueries({ queryKey: ['guard-grants'] })
@@ -380,7 +399,6 @@ export function DeviceGuard() {
       void client.invalidateQueries({ queryKey: ['geofences'] })
       void client.invalidateQueries({ queryKey: ['guard'] })
     },
-    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not delete person record.') }),
   })
 
   const [pinningPerson, setPinningPerson] = useState<string | null>(null)
@@ -455,12 +473,32 @@ export function DeviceGuard() {
 
   const reviewIncident = useMutation({
     mutationFn: (id: number) => api.post(`/guard/incidents/${id}/review`),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ['guard-incidents'] }),
+    onMutate: async (id: number) => {
+      await client.cancelQueries({ queryKey: ['guard-incidents'] })
+      const prev = client.getQueryData<Incident[]>(['guard-incidents'])
+      client.setQueryData<Incident[]>(['guard-incidents'], (old) =>
+        (old || []).map((item) => (item.id === id ? { ...item, reviewed: true } : item)),
+      )
+      return { prev }
+    },
+    onError: (_e, _id, ctx) => {
+      if (ctx?.prev) client.setQueryData(['guard-incidents'], ctx.prev)
+    },
+    onSettled: () => void client.invalidateQueries({ queryKey: ['guard-incidents'] }),
   })
 
   const deleteIncident = useMutation({
     mutationFn: (id: number) => api.delete(`/guard/incidents/${id}`),
-    onSuccess: () => void client.invalidateQueries({ queryKey: ['guard-incidents'] }),
+    onMutate: async (id: number) => {
+      await client.cancelQueries({ queryKey: ['guard-incidents'] })
+      const prev = client.getQueryData<Incident[]>(['guard-incidents'])
+      client.setQueryData<Incident[]>(['guard-incidents'], (old) => (old || []).filter((item) => item.id !== id))
+      return { prev }
+    },
+    onError: (_e, _id, ctx) => {
+      if (ctx?.prev) client.setQueryData(['guard-incidents'], ctx.prev)
+    },
+    onSettled: () => void client.invalidateQueries({ queryKey: ['guard-incidents'] }),
   })
 
   const openEvidence = async (incident: Incident) => {

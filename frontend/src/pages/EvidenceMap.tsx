@@ -343,13 +343,17 @@ export function EvidenceMap() {
   }
 
   const markReviewed = async (id: number) => {
+    client.setQueryData<Incident[]>(['guard-incidents'], (old) =>
+      (old || []).map((item) => (item.id === id ? { ...item, reviewed: true } : item)),
+    )
     await api.post(`/guard/incidents/${id}/review`).catch(() => {})
-    refreshAll()
+    void client.invalidateQueries({ queryKey: ['guard-incidents'] })
   }
 
   const deleteIncident = async (id: number) => {
+    client.setQueryData<Incident[]>(['guard-incidents'], (old) => (old || []).filter((item) => item.id !== id))
     await api.delete(`/guard/incidents/${id}`).catch(() => {})
-    refreshAll()
+    void client.invalidateQueries({ queryKey: ['guard-incidents'] })
   }
 
   const downloadProof = async (incident: Incident) => {

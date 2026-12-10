@@ -19,7 +19,7 @@ engine = create_engine(
     url,
     connect_args={"check_same_thread": False} if is_sqlite else {},
     pool_pre_ping=True,
-    **({} if is_sqlite else {"pool_recycle": 280, "pool_size": 5, "max_overflow": 5}),
+    **({} if is_sqlite else {"pool_recycle": 240, "pool_size": 10, "max_overflow": 10}),
 )
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
