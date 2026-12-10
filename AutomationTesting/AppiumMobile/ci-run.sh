@@ -16,7 +16,7 @@ mkdir -p "${APPIUM_HOME}" AutomationTesting/Test_Results/Android
 npm --prefix AutomationTesting/AppiumMobile install --loglevel=error --no-audit --no-fund
 
 APPIUM_BIN="./AutomationTesting/AppiumMobile/node_modules/.bin/appium"
-"${APPIUM_BIN}" driver install uiautomator2
+"${APPIUM_BIN}" driver install uiautomator2@3
 
 adb wait-for-device
 adb shell input keyevent 82 || true
