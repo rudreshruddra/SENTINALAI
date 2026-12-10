@@ -5,7 +5,7 @@ exec > >(tee /tmp/ci-run.log) 2>&1
 
 on_err() {
   local tail_out
-  tail_out="$(tail -n 30 /tmp/ci-run.log /tmp/appium.log 2>/dev/null | tr '\n' '|' | cut -c1-1500 || true)"
+  tail_out="$( (tail -n 15 /tmp/ci-run.log; echo '---APPIUM---'; tail -n 15 /tmp/appium.log) 2>/dev/null | tr '\n' '|' | cut -c1-1800 || true )"
   echo "::error::Appium CI failed: ${tail_out}"
 }
 trap on_err ERR
@@ -13,7 +13,7 @@ trap on_err ERR
 export APPIUM_HOME="${PWD}/.appium-home"
 mkdir -p "${APPIUM_HOME}" AutomationTesting/Test_Results/Android
 
-npm --prefix AutomationTesting/AppiumMobile install
+npm --prefix AutomationTesting/AppiumMobile install --loglevel=error --no-audit --no-fund
 
 APPIUM_BIN="./AutomationTesting/AppiumMobile/node_modules/.bin/appium"
 "${APPIUM_BIN}" driver install uiautomator2
