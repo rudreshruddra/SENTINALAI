@@ -441,6 +441,54 @@ async def revoke_grant(grant_id: int, background: BackgroundTasks, user: User = 
     await record_event(db, user, "Device & map access revoked", "low", f"{grant.name}'s device access and saved location details have been revoked.", background=background)
     return {"ok": True, "grant_id": grant.id, "access_status": "REVOKED", "map_status": "MAP_REVOKED"}
 
+class GrantUpdateIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    relationship: str = Field(default="", max_length=80)
+    expires_hours: int | None = Field(default=None, ge=0, le=720)
+
+@router.put("/grants/{grant_id}")
+async def update_grant(grant_id: int, body: GrantUpdateIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    grant = db.get(AccessGrant, grant_id)
+    if not grant or grant.user_id != user.id: raise HTTPException(404, "Access grant not found")
+    old_name = grant.name
+    grant.name = body.name.strip()
+    grant.relationship = body.relationship.strip()
+    if body.expires_hours is not None:
+        grant.expires_at = now() + timedelta(hours=body.expires_hours) if body.expires_hours > 0 else None
+    if old_name != grant.name:
+        for z in db.scalars(select(Geofence).where(Geofence.user_id == user.id, Geofence.name == old_name)).all():
+            z.name = grant.name
+        guard = guard_for(db, user)
+        if guard.anchor_label == old_name:
+            guard.anchor_label = grant.name
+    db.commit()
+    return {"ok": True, "id": grant.id, "name": grant.name, "relationship": grant.relationship, "expires_at": grant.expires_at}
+
+@router.post("/grants/{grant_id}/reactivate")
+async def reactivate_grant(grant_id: int, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    grant = db.get(AccessGrant, grant_id)
+    if not grant or grant.user_id != user.id: raise HTTPException(404, "Access grant not found")
+    grant.active = True
+    if grant.expires_at and aware(grant.expires_at) <= now():
+        grant.expires_at = now() + timedelta(hours=24)
+    db.commit()
+    await record_event(db, user, "Device access restored", "low", f"Restored device access for {grant.name}.", background=background)
+    return {"ok": True, "id": grant.id, "active": True, "expires_at": grant.expires_at}
+
+@router.delete("/grants/{grant_id}/purge")
+async def purge_grant(grant_id: int, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    grant = db.get(AccessGrant, grant_id)
+    if not grant or grant.user_id != user.id: raise HTTPException(404, "Access grant not found")
+    name = grant.name
+    grant.active = False
+    db.commit()
+    guard = guard_for(db, user)
+    _purge_revoked_locations(db, user, guard)
+    db.delete(grant)
+    db.commit()
+    await record_event(db, user, "Access grant deleted", "low", f"Permanently removed {name} and cleared their saved venue/location records.", background=background)
+    return {"ok": True, "deleted": True, "name": name}
+
 @router.post("/quick-handoff")
 async def start_quick_handoff(body: QuickHandoffIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
     from app.models import LiveLocationState

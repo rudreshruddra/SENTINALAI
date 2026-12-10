@@ -204,20 +204,67 @@ export function SafetyCenter() {
       </section>
 
       <section className="glass mt-5 rounded-lg p-6 space-y-4">
-        <div>
-          <h2 className="font-semibold">Safety Check History</h2>
-          <p className="mt-1 text-xs text-slate-400">
-            Search your recorded safety checks and boundary checks by keyword, date, or time.
-          </p>
-        </div>
         {(() => {
           const safetyEvents = (alerts.data || []).filter((a) => {
             const t = `${a.title} ${a.description}`.toLowerCase()
-            return t.includes('safety check') || t.includes('security check') || t.includes('boundary')
+            return t.includes('safety check') || t.includes('security check') || t.includes('boundary') || t.includes('hand-off')
           })
           const visible = safetyEvents.filter((a) => matchesIssueFilter(a.occurred_at, [a.title, a.description, a.severity], historyFilter))
+          const exportCsv = () => {
+            const rows = [
+              ['ID', 'Title', 'Severity', 'Description', 'Occurred At'],
+              ...visible.map((ev) => [
+                String(ev.id),
+                `"${(ev.title || '').replace(/"/g, '""')}"`,
+                ev.severity || 'low',
+                `"${(ev.description || '').replace(/"/g, '""')}"`,
+                new Date(ev.occurred_at).toLocaleString(),
+              ]),
+            ]
+            const blob = new Blob([rows.map((r) => r.join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
+            const url = URL.createObjectURL(blob)
+            const link = document.createElement('a')
+            link.href = url
+            link.download = `sentinelai-safety-history-${new Date().toISOString().slice(0, 10)}.csv`
+            link.click()
+            URL.revokeObjectURL(url)
+          }
           return (
             <>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h2 className="font-semibold">Safety Check History</h2>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Search, filter by visual calendar &amp; time picker, or export your recorded safety checks and boundary events.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['All', 'Safety Check', 'Boundary', 'Hand-Off'] as const).map((tag) => {
+                    const qVal = tag === 'All' ? '' : tag.toLowerCase()
+                    const isSelected = historyFilter.query.toLowerCase() === qVal
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setHistoryFilter({ ...historyFilter, query: qVal })}
+                        className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                          isSelected ? 'bg-cyan text-ink font-semibold' : 'bg-white/5 text-slate-300 hover:bg-white/15'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    )
+                  })}
+                  <button
+                    type="button"
+                    disabled={visible.length === 0}
+                    onClick={exportCsv}
+                    className="rounded-md border border-lime/40 bg-lime/10 px-2.5 py-1 text-[11px] font-semibold text-lime hover:bg-lime/20 disabled:opacity-40"
+                  >
+                    Export CSV ({visible.length})
+                  </button>
+                </div>
+              </div>
               <IssueSearchBar
                 value={historyFilter}
                 onChange={setHistoryFilter}
@@ -232,7 +279,18 @@ export function SafetyCenter() {
                   {visible.map((ev) => (
                     <div key={ev.id} className="rounded-lg border border-white/10 bg-black/30 p-3.5 text-xs">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-semibold text-white">{ev.title}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-white">{ev.title}</span>
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                            ev.severity === 'critical' || ev.severity === 'high'
+                              ? 'bg-coral/20 text-coral'
+                              : ev.severity === 'medium'
+                                ? 'bg-cyan/20 text-cyan'
+                                : 'bg-lime/15 text-lime'
+                          }`}>
+                            {ev.severity || 'low'}
+                          </span>
+                        </div>
                         <span className="text-slate-400">{new Date(ev.occurred_at).toLocaleString()}</span>
                       </div>
                       <p className="mt-1 text-slate-300">{ev.description}</p>

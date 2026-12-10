@@ -6,7 +6,11 @@ import {
   Eye,
   KeyRound,
   Lock,
+  MapPin,
+  Pencil,
   Plus,
+  RotateCcw,
+  Save,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -284,6 +288,7 @@ export function DeviceGuard() {
     mutationFn: (id: number) => api.delete(`/guard/grants/${id}`),
     onSuccess: () => {
       setAnchorLabel('')
+      setFeedback({ kind: 'ok', text: 'Access revoked and saved venue/location cleared.' })
       void client.invalidateQueries({ queryKey: ['guard-grants'] })
       void client.invalidateQueries({ queryKey: ['guard-map-status'] })
       void client.invalidateQueries({ queryKey: ['guard-logs'] })
@@ -292,6 +297,83 @@ export function DeviceGuard() {
       void client.invalidateQueries({ queryKey: ['guard'] })
     },
   })
+
+  const [editingGrant, setEditingGrant] = useState<{ id: number; name: string; relationship: string; expires_hours: string } | null>(null)
+
+  const updateGrant = useMutation({
+    mutationFn: (payload: { id: number; name: string; relationship: string; expires_hours: string }) =>
+      api.put(`/guard/grants/${payload.id}`, {
+        name: payload.name.trim(),
+        relationship: payload.relationship.trim(),
+        expires_hours: payload.expires_hours ? Number(payload.expires_hours) : null,
+      }),
+    onSuccess: () => {
+      setEditingGrant(null)
+      setFeedback({ kind: 'ok', text: 'Person details and venue name saved.' })
+      void client.invalidateQueries({ queryKey: ['guard-grants'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+      void client.invalidateQueries({ queryKey: ['geofences'] })
+    },
+    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not save person details.') }),
+  })
+
+  const reactivateGrant = useMutation({
+    mutationFn: (id: number) => api.post(`/guard/grants/${id}/reactivate`),
+    onSuccess: () => {
+      setFeedback({ kind: 'ok', text: 'Access restored! Person is now ACTIVE again.' })
+      void client.invalidateQueries({ queryKey: ['guard-grants'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+    },
+    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not restore access.') }),
+  })
+
+  const purgeGrant = useMutation({
+    mutationFn: (id: number) => api.delete(`/guard/grants/${id}/purge`),
+    onSuccess: () => {
+      setFeedback({ kind: 'ok', text: 'Person record and associated venue permanently deleted.' })
+      void client.invalidateQueries({ queryKey: ['guard-grants'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+      void client.invalidateQueries({ queryKey: ['geofences'] })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+    },
+    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not delete person record.') }),
+  })
+
+  const pinVenueForGrant = (personName: string) => {
+    if (!('geolocation' in navigator)) {
+      setFeedback({ kind: 'err', text: 'GPS location is not supported in this browser.' })
+      return
+    }
+    setFeedback({ kind: 'ok', text: `Pinning current GPS venue for ${personName}...` })
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          await api.post('/guard/anchor', {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy_meters: Math.round(pos.coords.accuracy || 0),
+            label: personName,
+          })
+          await api.post('/geofences', {
+            name: personName,
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            radius_meters: draft?.move_range_meters || 200,
+            enabled: true,
+          })
+          setFeedback({ kind: 'ok', text: `Saved live GPS venue (${draft?.move_range_meters || 200}m range) for ${personName}.` })
+          void client.invalidateQueries({ queryKey: ['guard'] })
+          void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+          void client.invalidateQueries({ queryKey: ['geofences'] })
+        } catch (err) {
+          setFeedback({ kind: 'err', text: apiError(err, 'Could not save venue for this person.') })
+        }
+      },
+      () => setFeedback({ kind: 'err', text: 'Allow Location permission in your browser to pin a venue.' }),
+      { enableHighAccuracy: true, timeout: 10000 },
+    )
+  }
 
   const deleteAnchor = useMutation({
     mutationFn: () => api.delete('/guard/anchor'),
@@ -771,42 +853,130 @@ export function DeviceGuard() {
           </button>
         </div>
 
-        <div className="mt-4 grid gap-2.5 md:grid-cols-2">
+        <div className="mt-4 grid gap-3 md:grid-cols-2">
           {grants.data?.length ? (
-            grants.data.map((g) => (
-              <div key={g.id} className="flex items-center justify-between gap-3 rounded-lg bg-white/[.04] p-3.5">
-                <div className="flex items-center gap-3">
-                  {g.face_path ? (
-                    <img src={`${API_ORIGIN}${g.face_path}`} alt={g.name} className="h-11 w-11 shrink-0 rounded-full border border-lime/50 object-cover" />
-                  ) : (
-                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10 text-slate-300">
-                      <UserCheck size={18} />
-                    </span>
-                  )}
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <p className="font-medium">{g.name}</p>
-                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${g.active ? 'bg-lime/15 text-lime' : 'bg-white/10 text-slate-500'}`}>
-                        {g.active ? 'ACTIVE' : 'REVOKED'}
-                      </span>
+            grants.data.map((g) => {
+              const isEditing = editingGrant?.id === g.id
+              return (
+                <div key={g.id} className="rounded-xl border border-white/10 bg-white/[.04] p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      {g.face_path ? (
+                        <img src={`${API_ORIGIN}${g.face_path}`} alt={g.name} className="h-11 w-11 shrink-0 rounded-full border border-lime/50 object-cover" />
+                      ) : (
+                        <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10 text-slate-300">
+                          <UserCheck size={18} />
+                        </span>
+                      )}
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-medium text-white">{g.name}</p>
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${g.active ? 'bg-lime/15 text-lime' : 'bg-white/10 text-slate-400'}`}>
+                            {g.active ? 'ACTIVE' : 'REVOKED'}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-400">
+                          {g.relationship || 'Guest'} · {g.last_used_at ? `Last used ${new Date(g.last_used_at).toLocaleString()}` : 'Never used'}
+                          {g.expires_at ? ` · Expires ${new Date(g.expires_at).toLocaleString()}` : ''}
+                        </p>
+                      </div>
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-400">
-                      {g.relationship || 'Guest'} · {g.last_used_at ? `Last used ${new Date(g.last_used_at).toLocaleString()}` : 'Never used'}
-                      {g.expires_at ? ` · Expires ${new Date(g.expires_at).toLocaleString()}` : ''}
-                    </p>
                   </div>
+
+                  {isEditing ? (
+                    <div className="space-y-2 rounded-lg border border-cyan/30 bg-black/30 p-3">
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        <input
+                          value={editingGrant.name}
+                          onChange={(e) => setEditingGrant({ ...editingGrant, name: e.target.value })}
+                          placeholder="Person / Venue name"
+                          className="text-xs"
+                        />
+                        <input
+                          value={editingGrant.relationship}
+                          onChange={(e) => setEditingGrant({ ...editingGrant, relationship: e.target.value })}
+                          placeholder="Relationship / Venue role"
+                          className="text-xs"
+                        />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          max={720}
+                          value={editingGrant.expires_hours}
+                          onChange={(e) => setEditingGrant({ ...editingGrant, expires_hours: e.target.value })}
+                          placeholder="Extend hours (0 = no expiry)"
+                          className="w-48 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={!editingGrant.name.trim() || updateGrant.isPending}
+                          onClick={() => updateGrant.mutate(editingGrant)}
+                          className="inline-flex items-center gap-1 rounded-md bg-lime px-3 py-1.5 text-xs font-semibold text-ink disabled:opacity-50"
+                        >
+                          <Save size={13} /> Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingGrant(null)}
+                          className="inline-flex items-center gap-1 rounded-md border border-white/15 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-white/10"
+                        >
+                          <X size={13} /> Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingGrant({ id: g.id, name: g.name, relationship: g.relationship || '', expires_hours: '' })}
+                        className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10"
+                      >
+                        <Pencil size={12} /> Edit / Save
+                      </button>
+                      {g.active ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => pinVenueForGrant(g.name)}
+                            className="inline-flex items-center gap-1 rounded-md border border-cyan/40 bg-cyan/10 px-2.5 py-1 text-[11px] font-medium text-cyan hover:bg-cyan/20"
+                          >
+                            <MapPin size={12} /> Pin GPS Venue
+                          </button>
+                          <button
+                            type="button"
+                            disabled={revokeGrant.isPending}
+                            onClick={() => revokeGrant.mutate(g.id)}
+                            className="inline-flex items-center gap-1 rounded-md border border-coral/40 bg-coral/10 px-2.5 py-1 text-[11px] font-medium text-coral hover:bg-coral/20"
+                          >
+                            <Lock size={12} /> Revoke
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={reactivateGrant.isPending}
+                          onClick={() => reactivateGrant.mutate(g.id)}
+                          className="inline-flex items-center gap-1 rounded-md border border-lime/40 bg-lime/10 px-2.5 py-1 text-[11px] font-medium text-lime hover:bg-lime/20"
+                        >
+                          <RotateCcw size={12} /> Restore Access
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={purgeGrant.isPending}
+                        onClick={() => purgeGrant.mutate(g.id)}
+                        className="ml-auto inline-flex items-center gap-1 rounded-md border border-coral/35 px-2.5 py-1 text-[11px] font-medium text-coral hover:bg-coral/15"
+                        title="Permanently delete this record and clear any saved venue"
+                      >
+                        <Trash2 size={12} /> Delete
+                      </button>
+                    </div>
+                  )}
                 </div>
-                {g.active && (
-                  <button
-                    type="button"
-                    onClick={() => revokeGrant.mutate(g.id)}
-                    className="rounded-md border border-coral/40 px-2.5 py-1.5 text-xs text-coral hover:bg-coral/10"
-                  >
-                    Revoke
-                  </button>
-                )}
-              </div>
-            ))
+              )
+            })
           ) : (
             <p className="text-sm text-slate-500">No one else has access yet — only your owner PIN can unlock this device.</p>
           )}

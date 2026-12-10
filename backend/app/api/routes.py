@@ -206,6 +206,11 @@ def geofences(user: User = Depends(current_user), db: Session = Depends(get_db))
 @router.post("/geofences")
 def add_geofence(body: GeofenceIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     item = Geofence(user_id=user.id, name=body.name, latitude=str(body.latitude), longitude=str(body.longitude), radius_meters=body.radius_meters, enabled=body.enabled); db.add(item); db.commit(); db.refresh(item); return item
+@router.put("/geofences/{geofence_id}")
+def update_geofence(geofence_id: int, body: GeofenceIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    item = owned_or_404(db, Geofence, geofence_id, user.id)
+    item.name = body.name; item.latitude = str(body.latitude); item.longitude = str(body.longitude); item.radius_meters = body.radius_meters; item.enabled = body.enabled
+    db.commit(); db.refresh(item); return item
 @router.delete("/geofences/{geofence_id}")
 def delete_geofence(geofence_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     db.delete(owned_or_404(db, Geofence, geofence_id, user.id)); db.commit(); return {"ok": True}

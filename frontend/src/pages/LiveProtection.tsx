@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AxiosError } from 'axios'
-import { AlertCircle, Battery, BrainCircuit, CircleDot, LocateFixed, MapPinned, Radio, ShieldCheck, Trash2, Wifi } from 'lucide-react'
+import { AlertCircle, Battery, BrainCircuit, Check, CircleDot, Copy, ExternalLink, LocateFixed, MapPinned, Pause, Pencil, Play, Radio, Save, ShieldCheck, Trash2, Wifi, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type React from 'react'
 import { Link } from 'react-router-dom'
@@ -35,6 +35,14 @@ function isMissingBrowserSession(error: unknown) {
   return error instanceof AxiosError && (error.response?.status === 404 || error.response?.status === 409)
 }
 
+function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = (d: number) => (d * Math.PI) / 180
+  const dLat = toRad(lat2 - lat1)
+  const dLon = toRad(lon2 - lon1)
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2
+  return Math.round(2 * 6_371_000 * Math.asin(Math.sqrt(a)))
+}
+
 export function LiveProtection() {
   const client = useQueryClient()
   const [deviceId, setDeviceId] = useState<number | null>(() => Number(localStorage.getItem(browserKey)) || null)
@@ -43,6 +51,9 @@ export function LiveProtection() {
   const [locationError, setLocationError] = useState('')
   const [zoneName, setZoneName] = useState('')
   const [zoneRadius, setZoneRadius] = useState(200)
+  const [editingZone, setEditingZone] = useState<{ id: number; name: string; radius_meters: number; latitude: number; longitude: number; enabled: boolean } | null>(null)
+  const [copiedCoords, setCopiedCoords] = useState(false)
+  const [zoneNotice, setZoneNotice] = useState('')
   const [position, setPosition] = useState<GeolocationPosition | null>(null)
   const [locationCheck, setLocationCheck] = useState<LocationCheck | null>(null)
   const [browserSyncError, setBrowserSyncError] = useState('')
@@ -229,6 +240,24 @@ export function LiveProtection() {
     },
   })
 
+  const updateZone = useMutation({
+    mutationFn: (z: { id: number; name: string; latitude: number; longitude: number; radius_meters: number; enabled: boolean }) =>
+      api.put(`/geofences/${z.id}`, {
+        name: z.name.trim(),
+        latitude: z.latitude,
+        longitude: z.longitude,
+        radius_meters: z.radius_meters,
+        enabled: z.enabled,
+      }),
+    onSuccess: () => {
+      setEditingZone(null)
+      setZoneNotice('Boundary updated and saved.')
+      void client.invalidateQueries({ queryKey: ['geofences'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+      void client.invalidateQueries({ queryKey: ['live-context'] })
+    },
+  })
+
   const saveZone = useMutation({
     mutationFn: () => {
       if (!position) throw new Error('No current location available')
@@ -241,6 +270,7 @@ export function LiveProtection() {
       })
     },
     onSuccess: () => {
+      setZoneNotice(`Saved boundary "${zoneName.trim()}" (${zoneRadius}m).`)
       setZoneName('')
       void client.invalidateQueries({ queryKey: ['geofences'] })
       void client.invalidateQueries({ queryKey: ['guard-map-status'] })
@@ -303,49 +333,224 @@ export function LiveProtection() {
           <AlertCircle size={17} className="mt-0.5 shrink-0" />
           <p>{locationError}</p>
         </div>}
-        {locationOn && <div className="mt-5 rounded-md bg-white/[.04] p-4">
-          <p className="text-sm text-lime">{position ? 'Location monitoring is active.' : 'Waiting for a GPS fix...'}</p>
-          {position && <p className="mt-2 text-xs text-slate-400">Signal accuracy: approximately {Math.round(position.coords.accuracy)} metres. {locationCheck?.outside_zones.length ? `Outside: ${locationCheck.outside_zones.join(', ')}.` : locationCheck?.zones_checked ? 'Inside your enabled boundaries.' : 'No boundaries saved yet.'}</p>}
-          {position && <div className="mt-4 flex flex-wrap gap-2">
-            <select
-              aria-label="Assign active person"
-              value={(grants.data || []).some((g) => g.active && g.name === zoneName) ? zoneName : ''}
-              onChange={(event) => { if (event.target.value) setZoneName(event.target.value) }}
-              className="max-w-[180px]"
-            >
-              <option value="">Select active person...</option>
-              {(grants.data || []).filter((g) => g.active).map((g) => (
-                <option key={g.id} value={g.name}>{g.name}</option>
-              ))}
-            </select>
-            <input className="max-w-xs" value={zoneName} onChange={event => setZoneName(event.target.value)} placeholder="Name this location or person" />
-            <input className="w-32" type="number" min="50" value={zoneRadius} onChange={event => setZoneRadius(Number(event.target.value))} />
-            <button disabled={!zoneName.trim() || saveZone.isPending} onClick={() => saveZone.mutate()} className="flex items-center gap-1 rounded-md border border-cyan/50 px-3 py-2 text-sm text-cyan disabled:opacity-50"><LocateFixed size={16} /> Save current boundary</button>
-          </div>}
+        {locationOn && <div className="mt-5 rounded-xl border border-cyan/25 bg-black/35 p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-sm font-semibold text-lime">{position ? 'Location monitoring is active' : 'Waiting for a GPS fix...'}</p>
+              {position && (
+                <p className="mt-1 text-xs text-slate-300">
+                  Live GPS: <span className="font-mono text-white">{position.coords.latitude.toFixed(5)}, {position.coords.longitude.toFixed(5)}</span> · Accuracy ±{Math.round(position.coords.accuracy)}m ·{' '}
+                  <span className={locationCheck?.outside_zones.length ? 'font-semibold text-coral' : 'font-semibold text-lime'}>
+                    {locationCheck?.outside_zones.length
+                      ? `Outside: ${locationCheck.outside_zones.join(', ')}`
+                      : locationCheck?.zones_checked
+                        ? 'Inside all enabled boundaries'
+                        : 'Ready to save first venue'}
+                  </span>
+                </p>
+              )}
+            </div>
+            {position && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(`${position.coords.latitude.toFixed(6)}, ${position.coords.longitude.toFixed(6)}`)
+                    setCopiedCoords(true)
+                    setTimeout(() => setCopiedCoords(false), 1800)
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/10"
+                >
+                  {copiedCoords ? <Check size={13} className="text-lime" /> : <Copy size={13} />} {copiedCoords ? 'Copied' : 'Copy GPS'}
+                </button>
+                <a
+                  href={`https://www.openstreetmap.org/?mlat=${position.coords.latitude}&mlon=${position.coords.longitude}#map=16/${position.coords.latitude}/${position.coords.longitude}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-md border border-cyan/40 bg-cyan/10 px-2.5 py-1 text-xs font-medium text-cyan hover:bg-cyan/20"
+                >
+                  <ExternalLink size={13} /> Open Map
+                </a>
+              </div>
+            )}
+          </div>
+
+          {position && (
+            <div className="space-y-3 border-t border-white/10 pt-3">
+              {/* Quick Venue & Radius Presets */}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="text-slate-400">Quick venue:</span>
+                {['Home', 'Office', 'College', 'Safe Zone', 'Hostel'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setZoneName(preset)}
+                    className={`rounded-full px-2.5 py-0.5 font-medium transition ${zoneName === preset ? 'bg-cyan text-ink' : 'bg-white/5 text-slate-300 hover:bg-white/15'}`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+                <span className="ml-2 text-slate-400">Radius:</span>
+                {[100, 200, 500, 1000, 2000].map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    onClick={() => setZoneRadius(r)}
+                    className={`rounded-full px-2 py-0.5 font-medium transition ${zoneRadius === r ? 'bg-lime text-ink' : 'bg-white/5 text-slate-300 hover:bg-white/15'}`}
+                  >
+                    {r >= 1000 ? `${r / 1000}km` : `${r}m`}
+                  </button>
+                ))}
+              </div>
+
+              {/* Dark Readable Controls */}
+              <div className="grid gap-2 sm:grid-cols-12">
+                <select
+                  aria-label="Assign active person"
+                  value={(grants.data || []).some((g) => g.active && g.name === zoneName) ? zoneName : ''}
+                  onChange={(event) => { if (event.target.value) setZoneName(event.target.value) }}
+                  className="sm:col-span-4 rounded-md border border-cyan/30 bg-[#140904] px-3 py-2 text-xs text-white focus:border-cyan focus:outline-none [color-scheme:dark]"
+                >
+                  <option value="" className="bg-[#140904] text-slate-300">Assign active person (optional)...</option>
+                  {(grants.data || []).filter((g) => g.active).map((g) => (
+                    <option key={g.id} value={g.name} className="bg-[#140904] text-white">{g.name}</option>
+                  ))}
+                </select>
+                <input
+                  className="sm:col-span-4 text-xs"
+                  value={zoneName}
+                  onChange={event => setZoneName(event.target.value)}
+                  placeholder="Venue or person name (e.g. Home)"
+                />
+                <input
+                  className="sm:col-span-2 text-xs"
+                  type="number"
+                  min="50"
+                  max="10000"
+                  value={zoneRadius}
+                  onChange={event => setZoneRadius(Number(event.target.value))}
+                  title="Radius in meters (50 - 10000)"
+                />
+                <button
+                  type="button"
+                  disabled={!zoneName.trim() || saveZone.isPending}
+                  onClick={() => saveZone.mutate()}
+                  className="sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-md bg-cyan px-3 py-2 text-xs font-semibold text-ink hover:opacity-90 disabled:opacity-50"
+                >
+                  <LocateFixed size={15} /> {saveZone.isPending ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+              {zoneNotice && <p className="text-xs font-medium text-lime">{zoneNotice}</p>}
+            </div>
+          )}
         </div>}
         <div className="mt-5 border-t border-white/10 pt-4">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-white">Saved location boundaries ({geofences.data?.length ?? 0})</h3>
+            <h3 className="text-sm font-semibold text-white">Saved location boundaries &amp; venues ({geofences.data?.length ?? 0})</h3>
             <Link to="/app/guard" className="text-xs font-semibold text-cyan hover:underline">+ Add / Manage Person</Link>
           </div>
           {geofences.data?.length ? (
-            <div className="mt-3 grid gap-2 sm:grid-cols-2">
-              {geofences.data.map((z) => (
-                <div key={z.id} className="flex items-center justify-between gap-2 rounded-lg bg-white/[.04] px-3 py-2.5 text-xs">
-                  <div>
-                    <p className="font-semibold text-white">{z.name}</p>
-                    <p className="text-slate-400">{Number(z.latitude).toFixed(4)}, {Number(z.longitude).toFixed(4)} · {z.radius_meters}m</p>
+            <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+              {geofences.data.map((z) => {
+                const dist = position ? haversineMeters(position.coords.latitude, position.coords.longitude, Number(z.latitude), Number(z.longitude)) : null
+                const inside = dist !== null ? dist <= z.radius_meters : null
+                const isEditing = editingZone?.id === z.id
+                return (
+                  <div key={z.id} className="rounded-xl border border-white/10 bg-white/[.04] p-3.5 text-xs space-y-2.5">
+                    {isEditing ? (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-3 gap-2">
+                          <input
+                            className="col-span-2 text-xs"
+                            value={editingZone.name}
+                            onChange={(e) => setEditingZone({ ...editingZone, name: e.target.value })}
+                            placeholder="Boundary name"
+                          />
+                          <input
+                            className="text-xs"
+                            type="number"
+                            min={50}
+                            max={10000}
+                            value={editingZone.radius_meters}
+                            onChange={(e) => setEditingZone({ ...editingZone, radius_meters: Number(e.target.value) })}
+                          />
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={!editingZone.name.trim() || updateZone.isPending}
+                            onClick={() => updateZone.mutate(editingZone)}
+                            className="inline-flex items-center gap-1 rounded bg-lime px-2.5 py-1 text-[11px] font-semibold text-ink"
+                          >
+                            <Save size={12} /> Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingZone(null)}
+                            className="inline-flex items-center gap-1 rounded border border-white/15 px-2.5 py-1 text-[11px] text-slate-300"
+                          >
+                            <X size={12} /> Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-semibold text-white">{z.name}</p>
+                              <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${z.enabled ? 'bg-lime/15 text-lime' : 'bg-white/10 text-slate-400'}`}>
+                                {z.enabled ? 'ACTIVE' : 'PAUSED'}
+                              </span>
+                              {inside !== null && z.enabled && (
+                                <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${inside ? 'bg-cyan/15 text-cyan' : 'bg-coral/20 text-coral'}`}>
+                                  {inside ? `Inside (${dist}m)` : `Outside (${dist}m)`}
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-slate-400">
+                              {Number(z.latitude).toFixed(4)}, {Number(z.longitude).toFixed(4)} · Radius {z.radius_meters}m
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingZone({ id: z.id, name: z.name, radius_meters: z.radius_meters, latitude: Number(z.latitude), longitude: Number(z.longitude), enabled: z.enabled })}
+                            className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-2 py-1 text-[11px] text-slate-200 hover:bg-white/10"
+                          >
+                            <Pencil size={11} /> Edit
+                          </button>
+                          <button
+                            type="button"
+                            disabled={updateZone.isPending}
+                            onClick={() => updateZone.mutate({ id: z.id, name: z.name, radius_meters: z.radius_meters, latitude: Number(z.latitude), longitude: Number(z.longitude), enabled: !z.enabled })}
+                            className="inline-flex items-center gap-1 rounded border border-lime/35 bg-lime/10 px-2 py-1 text-[11px] text-lime hover:bg-lime/20"
+                          >
+                            {z.enabled ? <Pause size={11} /> : <Play size={11} />} {z.enabled ? 'Pause' : 'Resume'}
+                          </button>
+                          <a
+                            href={`https://www.openstreetmap.org/?mlat=${z.latitude}&mlon=${z.longitude}#map=16/${z.latitude}/${z.longitude}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded border border-cyan/35 bg-cyan/10 px-2 py-1 text-[11px] text-cyan hover:bg-cyan/20"
+                          >
+                            <ExternalLink size={11} /> Map
+                          </a>
+                          <button
+                            type="button"
+                            disabled={deleteZone.isPending}
+                            onClick={() => deleteZone.mutate(z.id)}
+                            className="ml-auto inline-flex items-center gap-1 rounded border border-coral/40 bg-coral/10 px-2 py-1 text-[11px] text-coral hover:bg-coral/20 disabled:opacity-50"
+                          >
+                            <Trash2 size={11} /> Delete
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    disabled={deleteZone.isPending}
-                    onClick={() => deleteZone.mutate(z.id)}
-                    className="inline-flex items-center gap-1 rounded border border-coral/40 bg-coral/10 px-2.5 py-1 text-coral hover:bg-coral/20 disabled:opacity-50"
-                  >
-                    <Trash2 size={13} /> Delete
-                  </button>
-                </div>
-              ))}
+                )
+              })}
             </div>
           ) : (
             <p className="mt-2 text-xs text-slate-400">No saved boundaries yet. Revoked people are automatically removed from here.</p>
