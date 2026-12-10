@@ -20,7 +20,7 @@ export function Updates() {
   const isAndroid = isAndroidNativeApp()
   const [checkedMsg, setCheckedMsg] = useState('')
   const [copied, setCopied] = useState(false)
-  const [seenTs, setSeenTs] = useState<number>(() => Number(localStorage.getItem('sentinel_seen_apk_ts') || '0'))
+  const installedBuildTs = typeof __APP_BUILD_TS__ === 'number' ? __APP_BUILD_TS__ : 0
 
   const apkInfo = useQuery({
     queryKey: ['apk-info'],
@@ -31,16 +31,22 @@ export function Updates() {
   const downloadHref = rawDownload.startsWith('http') ? rawDownload : `${API_ORIGIN}${rawDownload}`
   const shareUrl = apkInfo.data?.share_url || 'https://sentinelai-backend-wlsj.onrender.com/download/sentinelai.apk'
 
-  const hasAndroidUpdate = Boolean(apkInfo.data?.available && apkInfo.data.version_ts > seenTs)
+  // True version check: compare real compiled APK timestamp vs server release timestamp (never fake on click)
+  const hasAndroidUpdate = Boolean(
+    apkInfo.data?.available &&
+      apkInfo.data.version_ts > 0 &&
+      apkInfo.data.version_ts > installedBuildTs + 180,
+  )
   const buildDate = apkInfo.data?.version_ts ? formatLocalDateTime(apkInfo.data.version_ts) : 'Waiting for cloud release...'
+  const installedDate = installedBuildTs ? formatLocalDateTime(installedBuildTs) : 'Unknown'
   const sizeMb = apkInfo.data?.size_bytes ? (apkInfo.data.size_bytes / 1_000_000).toFixed(2) : '0.00'
 
   const handleCheck = async () => {
     const res = await apkInfo.refetch()
-    if (res.data?.available && res.data.version_ts > seenTs) {
-      setCheckedMsg(`New update ready: ${res.data.version_name || 'SentinelAI Android'} (${(res.data.size_bytes / 1_000_000).toFixed(2)} MB).`)
+    if (res.data?.available && res.data.version_ts > installedBuildTs + 180) {
+      setCheckedMsg(`New update available: ${res.data.version_name || 'SentinelAI Android'} (${(res.data.size_bytes / 1_000_000).toFixed(2)} MB). Download and install the APK to update.`)
     } else if (res.data?.available) {
-      setCheckedMsg('You are up to date — latest SentinelAI APK is verified and ready to share.')
+      setCheckedMsg('Your installed SentinelAI build matches the latest release.')
     } else {
       setCheckedMsg('Cloud release is currently building on GitHub Actions. Check again in 1–2 minutes.')
     }
@@ -125,19 +131,15 @@ export function Updates() {
             ) : hasAndroidUpdate ? (
               <div className="space-y-3">
                 <p className="font-semibold text-lime">
-                  New Android update ready — {apkInfo.data?.version_name || 'Latest Build'} ({sizeMb} MB)
+                  Update available — {apkInfo.data?.version_name || 'Latest Build'} ({sizeMb} MB)
                 </p>
-                <p className="text-xs text-slate-400">Built: {buildDate}</p>
+                <p className="text-xs text-slate-400">
+                  Installed build: {installedDate} · Latest server build: {buildDate}
+                </p>
                 <a
                   href={downloadHref}
                   target="_blank"
                   rel="noreferrer"
-                  onClick={() => {
-                    if (apkInfo.data?.version_ts) {
-                      localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data.version_ts))
-                      setSeenTs(apkInfo.data.version_ts)
-                    }
-                  }}
                   className="inline-flex items-center gap-2 rounded-lg bg-lime px-4 py-2 text-xs font-bold text-ink hover:opacity-90"
                 >
                   <Download size={14} /> Download &amp; Install Update Now
@@ -149,7 +151,7 @@ export function Updates() {
                 <div>
                   <p className="font-semibold">Your Android app is up to date</p>
                   <p className="mt-1 text-xs text-slate-400">
-                    Latest release: {apkInfo.data?.version_name || 'SentinelAI Latest'} · {buildDate}
+                    Installed build: {installedDate} · Latest release: {buildDate}
                   </p>
                 </div>
               </div>
@@ -189,12 +191,6 @@ export function Updates() {
               href={downloadHref}
               target="_blank"
               rel="noreferrer"
-              onClick={() => {
-                if (apkInfo.data?.version_ts) {
-                  localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data.version_ts))
-                  setSeenTs(apkInfo.data.version_ts)
-                }
-              }}
               className="inline-flex items-center gap-2 rounded-lg bg-cyan px-3.5 py-2 text-xs font-semibold text-ink hover:opacity-90"
             >
               <Download size={14} /> Download Latest SentinelAI.apk

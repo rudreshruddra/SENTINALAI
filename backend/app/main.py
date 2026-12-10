@@ -134,7 +134,8 @@ def _fetch_github_release_apk() -> dict | None:
             "version_name": rel.get("name") or "SentinelAI Android Latest",
             "release_notes": rel.get("body") or "Latest 24/7 Cloud SentinelAI Android APK.",
             "size_bytes": int(apk_asset.get("size") or 0),
-            "download_url": apk_asset.get("browser_download_url") or GITHUB_APK_DIRECT_URL,
+            "download_url": "/download/sentinelai.apk",
+            "direct_url": apk_asset.get("browser_download_url") or GITHUB_APK_DIRECT_URL,
             "share_url": "https://sentinelai-backend-wlsj.onrender.com/download/sentinelai.apk",
             "source": "github_release",
         }
@@ -168,7 +169,8 @@ def apk_info():
         "version_name": "Pending first cloud build",
         "release_notes": "",
         "size_bytes": 0,
-        "download_url": GITHUB_APK_DIRECT_URL,
+        "download_url": "/download/sentinelai.apk",
+        "direct_url": GITHUB_APK_DIRECT_URL,
         "share_url": "https://sentinelai-backend-wlsj.onrender.com/download/sentinelai.apk",
         "source": "none",
     }
@@ -183,7 +185,7 @@ def download_apk():
             headers={"Cache-Control": "no-store"},
         )
     gh_info = _fetch_github_release_apk()
-    target = gh_info["download_url"] if gh_info else GITHUB_APK_DIRECT_URL
+    target = (gh_info.get("direct_url") if gh_info else None) or GITHUB_APK_DIRECT_URL
     return RedirectResponse(url=target, status_code=302)
 
 # Serve the built React SPA so the backend works as a single deployed web application.

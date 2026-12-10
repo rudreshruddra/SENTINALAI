@@ -121,20 +121,13 @@ export function AppShell() {
     queryFn: async () => (await api.get<{ available: boolean; version_ts: number; size_bytes: number; download_url: string }>('/public/apk-info')).data,
     refetchInterval: 60000,
   })
-  const [dismissedApkTs, setDismissedApkTs] = useState<number>(() => Number(localStorage.getItem('sentinel_seen_apk_ts') || '0'))
+  const installedBuildTs = typeof __APP_BUILD_TS__ === 'number' ? __APP_BUILD_TS__ : 0
   const hasNewApk = Boolean(
     isAndroidNativeApp() &&
       apkInfo.data?.available &&
       apkInfo.data.version_ts > 0 &&
-      dismissedApkTs > 0 &&
-      apkInfo.data.version_ts > dismissedApkTs,
+      apkInfo.data.version_ts > installedBuildTs + 180,
   )
-  useEffect(() => {
-    if (apkInfo.data?.available && apkInfo.data.version_ts > 0 && dismissedApkTs === 0) {
-      localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data.version_ts))
-      setDismissedApkTs(apkInfo.data.version_ts)
-    }
-  }, [apkInfo.data, dismissedApkTs])
 
   useEffect(() => {
     if (me.data) {
