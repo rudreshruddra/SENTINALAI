@@ -17,6 +17,8 @@ exports.config = {
       'appium:automationName': 'UiAutomator2',
       'appium:appPackage': 'com.praneethpw.sentinelai',
       'appium:appActivity': '.MainActivity',
+      'appium:appWaitActivity': '*',
+      'appium:appWaitDuration': 30000,
       'appium:app': process.env.APK_PATH || path.resolve(__dirname, '..', '..', 'frontend', 'android', 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'),
       'appium:noReset': true,
       'appium:autoGrantPermissions': true,
