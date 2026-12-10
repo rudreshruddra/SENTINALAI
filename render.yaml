@@ -2,6 +2,7 @@ services:
   - type: web
     name: sentinelai-backend
     runtime: python
+    plan: free
     rootDir: .
     buildCommand: |
       npm ci --prefix frontend
