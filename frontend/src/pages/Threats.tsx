@@ -17,6 +17,7 @@ import { Link } from 'react-router-dom'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { useRealtime } from '../hooks/useRealtime'
 import { api } from '../lib/api'
+import { formatLocalDateTime } from '../lib/time'
 
 type Alert = { id: number; title: string; description: string; severity: string; occurred_at: string; acknowledged: boolean }
 
@@ -349,7 +350,7 @@ export function Threats() {
                               </span>
                             </div>
                             <p className="mt-1 text-sm text-slate-300">{alert.description}</p>
-                            <p className="mt-1.5 text-xs text-slate-500">{new Date(alert.occurred_at).toLocaleString()}</p>
+                            <p className="mt-1.5 text-xs text-slate-500">{formatLocalDateTime(alert.occurred_at)}</p>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
                             {alert.acknowledged ? (

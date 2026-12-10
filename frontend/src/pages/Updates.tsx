@@ -1,19 +1,25 @@
 import { useQuery } from '@tanstack/react-query'
-import { CheckCircle2, Download, Laptop, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react'
+import { Check, CheckCircle2, Copy, Download, Laptop, RefreshCw, Share2, ShieldCheck, Smartphone } from 'lucide-react'
 import { useState } from 'react'
 import { API_ORIGIN, api } from '../lib/api'
 import { isAndroidNativeApp } from '../lib/backgroundShield'
+import { formatLocalDateTime } from '../lib/time'
 
 type ApkInfo = {
   available: boolean
   version_ts: number
+  version_name?: string
+  release_notes?: string
   size_bytes: number
   download_url: string
+  share_url?: string
+  source?: string
 }
 
 export function Updates() {
   const isAndroid = isAndroidNativeApp()
   const [checkedMsg, setCheckedMsg] = useState('')
+  const [copied, setCopied] = useState(false)
   const [seenTs, setSeenTs] = useState<number>(() => Number(localStorage.getItem('sentinel_seen_apk_ts') || '0'))
 
   const apkInfo = useQuery({
@@ -21,17 +27,50 @@ export function Updates() {
     queryFn: async () => (await api.get<ApkInfo>('/public/apk-info')).data,
   })
 
+  const rawDownload = apkInfo.data?.download_url || '/download/sentinelai.apk'
+  const downloadHref = rawDownload.startsWith('http') ? rawDownload : `${API_ORIGIN}${rawDownload}`
+  const shareUrl = apkInfo.data?.share_url || 'https://sentinelai-backend-wlsj.onrender.com/download/sentinelai.apk'
+
   const hasAndroidUpdate = Boolean(apkInfo.data?.available && apkInfo.data.version_ts > seenTs)
-  const buildDate = apkInfo.data?.version_ts ? new Date(apkInfo.data.version_ts * 1000).toLocaleString() : 'Not built yet'
+  const buildDate = apkInfo.data?.version_ts ? formatLocalDateTime(apkInfo.data.version_ts) : 'Waiting for cloud release...'
   const sizeMb = apkInfo.data?.size_bytes ? (apkInfo.data.size_bytes / 1_000_000).toFixed(2) : '0.00'
 
   const handleCheck = async () => {
     const res = await apkInfo.refetch()
     if (res.data?.available && res.data.version_ts > seenTs) {
-      setCheckedMsg('A newer Android APK package is available to download.')
+      setCheckedMsg(`New update ready: ${res.data.version_name || 'SentinelAI Android'} (${(res.data.size_bytes / 1_000_000).toFixed(2)} MB).`)
+    } else if (res.data?.available) {
+      setCheckedMsg('You are up to date — latest SentinelAI APK is verified and ready to share.')
     } else {
-      setCheckedMsg('You are up to date — no pending software updates.')
+      setCheckedMsg('Cloud release is currently building on GitHub Actions. Check again in 1–2 minutes.')
     }
+  }
+
+  const handleCopyShare = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2500)
+    } catch {
+      setCheckedMsg(`Copy this share link: ${shareUrl}`)
+    }
+  }
+
+  const handleNativeShare = async () => {
+    const text = `Download SentinelAI 24/7 Intelligent Device Security for Android (latest updated APK): ${shareUrl}`
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'SentinelAI Android App (Latest APK)',
+          text,
+          url: shareUrl,
+        })
+        return
+      } catch {
+        // User dismissed native share sheet
+      }
+    }
+    await handleCopyShare()
   }
 
   return (
@@ -41,7 +80,7 @@ export function Updates() {
           <p className="text-xs font-semibold uppercase tracking-widest text-cyan">SYSTEM UPDATES</p>
           <h1 className="mt-1 text-2xl font-bold text-white">Software &amp; App Updates</h1>
           <p className="mt-1 text-sm text-slate-400">
-            OS-style update center for your SentinelAI web workspace and Android mobile app.
+            OS-style update center for your SentinelAI web workspace, Android mobile app, and shareable APK installer.
           </p>
         </div>
         <button
@@ -79,21 +118,25 @@ export function Updates() {
                 <div>
                   <p className="font-semibold">Web Dashboard is always up to date</p>
                   <p className="mt-1 text-xs text-slate-400">
-                    Your laptop/browser automatically loads the latest SentinelAI version — no manual install required here.
+                    Your browser automatically loads the latest SentinelAI cloud version on every deploy.
                   </p>
                 </div>
               </div>
             ) : hasAndroidUpdate ? (
               <div className="space-y-3">
-                <p className="font-semibold text-lime">New Android update ready ({sizeMb} MB)</p>
+                <p className="font-semibold text-lime">
+                  New Android update ready — {apkInfo.data?.version_name || 'Latest Build'} ({sizeMb} MB)
+                </p>
                 <p className="text-xs text-slate-400">Built: {buildDate}</p>
                 <a
-                  href={`${API_ORIGIN}${apkInfo.data!.download_url}`}
+                  href={downloadHref}
                   target="_blank"
                   rel="noreferrer"
                   onClick={() => {
-                    localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data!.version_ts))
-                    setSeenTs(apkInfo.data!.version_ts)
+                    if (apkInfo.data?.version_ts) {
+                      localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data.version_ts))
+                      setSeenTs(apkInfo.data.version_ts)
+                    }
                   }}
                   className="inline-flex items-center gap-2 rounded-lg bg-lime px-4 py-2 text-xs font-bold text-ink hover:opacity-90"
                 >
@@ -105,7 +148,9 @@ export function Updates() {
                 <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
                 <div>
                   <p className="font-semibold">Your Android app is up to date</p>
-                  <p className="mt-1 text-xs text-slate-400">Latest server build: {buildDate}</p>
+                  <p className="mt-1 text-xs text-slate-400">
+                    Latest release: {apkInfo.data?.version_name || 'SentinelAI Latest'} · {buildDate}
+                  </p>
                 </div>
               </div>
             )}
@@ -119,30 +164,75 @@ export function Updates() {
             </div>
             <div>
               <p className="text-xs uppercase tracking-wider text-slate-400">Android Package (APK)</p>
-              <h2 className="text-base font-semibold text-white">Wireless OTA Installer</h2>
+              <h2 className="text-base font-semibold text-white">
+                {apkInfo.data?.version_name || 'Wireless OTA Installer'}
+              </h2>
             </div>
           </div>
           <div className="mt-4 space-y-2 text-xs text-slate-300">
-            <p>Package status: <strong className="text-white">{apkInfo.data?.available ? 'Available' : 'Not built'}</strong></p>
+            <p>
+              Package status:{' '}
+              <strong className={apkInfo.data?.available ? 'text-emerald-300' : 'text-amber-300'}>
+                {apkInfo.data?.available ? 'Ready (24/7 Cloud Signed APK)' : 'Building on GitHub...'}
+              </strong>
+            </p>
             <p>Package size: <strong className="text-white">{sizeMb} MB</strong></p>
             <p>Last build time: <strong className="text-white">{buildDate}</strong></p>
+            {apkInfo.data?.release_notes && (
+              <p className="rounded-md border border-white/10 bg-black/30 p-2.5 text-[11px] text-slate-400">
+                {apkInfo.data.release_notes}
+              </p>
+            )}
           </div>
-          {apkInfo.data?.available && (
-            <div className="mt-4 flex flex-wrap gap-2">
-              <a
-                href={`${API_ORIGIN}${apkInfo.data.download_url}`}
-                target="_blank"
-                rel="noreferrer"
-                onClick={() => {
-                  localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data!.version_ts))
-                  setSeenTs(apkInfo.data!.version_ts)
-                }}
-                className="inline-flex items-center gap-2 rounded-lg border border-cyan/40 bg-cyan/15 px-3.5 py-2 text-xs font-semibold text-cyan hover:bg-cyan/25"
-              >
-                <Download size={14} /> Download SentinelAI.apk
-              </a>
-            </div>
-          )}
+          <div className="mt-4 flex flex-wrap gap-2">
+            <a
+              href={downloadHref}
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => {
+                if (apkInfo.data?.version_ts) {
+                  localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data.version_ts))
+                  setSeenTs(apkInfo.data.version_ts)
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-cyan px-3.5 py-2 text-xs font-semibold text-ink hover:opacity-90"
+            >
+              <Download size={14} /> Download Latest SentinelAI.apk
+            </a>
+          </div>
+        </div>
+      </div>
+
+      {/* Share Updated APK with Others */}
+      <div className="glass rounded-xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-widest text-lime">SHARE WITH OTHERS</p>
+            <h2 className="mt-1 text-base font-semibold text-white">Share Latest SentinelAI Android APK</h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Send this permanent link to family, friends, or your other Android phones. It always downloads the newest 24/7 cloud APK — works anywhere on 4G/5G/Wi-Fi without USB or a laptop.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => void handleNativeShare()}
+              className="inline-flex items-center gap-2 rounded-lg bg-lime px-4 py-2 text-xs font-bold text-ink hover:opacity-90"
+            >
+              <Share2 size={14} /> Share App Link
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyShare()}
+              className="inline-flex items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3.5 py-2 text-xs font-semibold text-white hover:bg-white/10"
+            >
+              {copied ? <Check size={14} className="text-emerald-300" /> : <Copy size={14} />}
+              {copied ? 'Link Copied!' : 'Copy Download Link'}
+            </button>
+          </div>
+        </div>
+        <div className="mt-3 rounded-lg border border-white/10 bg-black/40 px-3 py-2 font-mono text-xs text-cyan break-all">
+          {shareUrl}
         </div>
       </div>
     </div>

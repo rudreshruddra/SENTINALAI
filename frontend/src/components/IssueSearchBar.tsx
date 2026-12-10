@@ -1,5 +1,6 @@
 import { Calendar, ChevronLeft, ChevronRight, Clock, Search, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { parseUtcDate } from '../lib/time'
 
 export type IssueFilterState = {
   query: string
@@ -24,8 +25,7 @@ export function matchesIssueFilter(
   searchableFields: Array<string | number | null | undefined>,
   filter: IssueFilterState,
 ): boolean {
-  const dt = timestamp ? new Date(timestamp) : null
-  const validDate = dt && !Number.isNaN(dt.getTime()) ? dt : null
+  const validDate = parseUtcDate(timestamp)
 
   if (filter.date) {
     if (!validDate) return false

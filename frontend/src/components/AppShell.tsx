@@ -154,6 +154,22 @@ export function AppShell() {
     return () => window.removeEventListener('sentinel:lock-now', onLockEvent)
   }, [])
 
+  // Require Owner PIN every time the app is moved to Recents / background and reopened
+  useEffect(() => {
+    if (!guard.data?.enabled || !guard.data.lock_on_open) return
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        // Keep Quick Hand-Off / active guest sessions governed by their own timer & face guard
+        if (handoffSession || guestSession) return
+        sessionStorage.removeItem('sentinel_guard_unlocked')
+        setLockReason('App resumed from Recents / background — enter Owner PIN to unlock.')
+        setLocked(true)
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibility)
+    return () => document.removeEventListener('visibilitychange', handleVisibility)
+  }, [guard.data?.enabled, guard.data?.lock_on_open, handoffSession, guestSession])
+
   const endQuickHandoff = useCallback(
     async (reason: string) => {
       if (!handoffSession) return

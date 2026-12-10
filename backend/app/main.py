@@ -1,12 +1,15 @@
 import asyncio
+import json
 import logging
+import time
+import urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import jwt
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from app import models  # noqa: F401
 from app.api.admin import router as admin_router
@@ -100,29 +103,88 @@ def public_status():
     }
 
 apk_file = BACKEND_DIR.parent / "frontend" / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+GITHUB_RELEASE_API = "https://api.github.com/repos/rudreshruddra/SENTINALAI/releases/tags/latest-apk"
+GITHUB_APK_DIRECT_URL = "https://github.com/rudreshruddra/SENTINALAI/releases/download/latest-apk/SentinelAI.apk"
+_apk_cache: dict = {"ts": 0.0, "data": None}
+
+
+def _fetch_github_release_apk() -> dict | None:
+    now_mono = time.monotonic()
+    if _apk_cache["data"] is not None and (now_mono - _apk_cache["ts"]) < 120:
+        return _apk_cache["data"]
+    try:
+        req = urllib.request.Request(
+            GITHUB_RELEASE_API,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "SentinelAI-Backend"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            rel = json.loads(resp.read().decode("utf-8"))
+        assets = rel.get("assets") or []
+        apk_asset = next((a for a in assets if str(a.get("name", "")).endswith(".apk")), None)
+        if not apk_asset:
+            return None
+        updated_str = apk_asset.get("updated_at") or rel.get("published_at") or ""
+        try:
+            version_ts = int(datetime.fromisoformat(updated_str.replace("Z", "+00:00")).timestamp())
+        except Exception:
+            version_ts = int(time.time())
+        info = {
+            "available": True,
+            "version_ts": version_ts,
+            "version_name": rel.get("name") or "SentinelAI Android Latest",
+            "release_notes": rel.get("body") or "Latest 24/7 Cloud SentinelAI Android APK.",
+            "size_bytes": int(apk_asset.get("size") or 0),
+            "download_url": apk_asset.get("browser_download_url") or GITHUB_APK_DIRECT_URL,
+            "share_url": "https://sentinelai-backend-wlsj.onrender.com/download/sentinelai.apk",
+            "source": "github_release",
+        }
+        _apk_cache["ts"] = now_mono
+        _apk_cache["data"] = info
+        return info
+    except Exception:
+        return _apk_cache["data"]
+
 
 @app.get("/api/v1/public/apk-info")
 def apk_info():
-    if not apk_file.exists():
-        return {"available": False, "version_ts": 0, "size_bytes": 0, "download_url": "/download/sentinelai.apk"}
-    stat = apk_file.stat()
+    if apk_file.exists():
+        stat = apk_file.stat()
+        return {
+            "available": True,
+            "version_ts": int(stat.st_mtime),
+            "version_name": "SentinelAI Android (Local Build)",
+            "release_notes": "Latest local APK build ready for wireless install.",
+            "size_bytes": stat.st_size,
+            "download_url": "/download/sentinelai.apk",
+            "share_url": "https://sentinelai-backend-wlsj.onrender.com/download/sentinelai.apk",
+            "source": "local",
+        }
+    gh_info = _fetch_github_release_apk()
+    if gh_info:
+        return gh_info
     return {
-        "available": True,
-        "version_ts": int(stat.st_mtime),
-        "size_bytes": stat.st_size,
-        "download_url": "/download/sentinelai.apk",
+        "available": False,
+        "version_ts": 0,
+        "version_name": "Pending first cloud build",
+        "release_notes": "",
+        "size_bytes": 0,
+        "download_url": GITHUB_APK_DIRECT_URL,
+        "share_url": "https://sentinelai-backend-wlsj.onrender.com/download/sentinelai.apk",
+        "source": "none",
     }
 
 @app.get("/download/sentinelai.apk")
 def download_apk():
-    if not apk_file.exists():
-        raise HTTPException(404, "Android APK has not been built yet.")
-    return FileResponse(
-        apk_file,
-        media_type="application/vnd.android.package-archive",
-        filename="SentinelAI.apk",
-        headers={"Cache-Control": "no-store"},
-    )
+    if apk_file.exists():
+        return FileResponse(
+            apk_file,
+            media_type="application/vnd.android.package-archive",
+            filename="SentinelAI.apk",
+            headers={"Cache-Control": "no-store"},
+        )
+    gh_info = _fetch_github_release_apk()
+    target = gh_info["download_url"] if gh_info else GITHUB_APK_DIRECT_URL
+    return RedirectResponse(url=target, status_code=302)
 
 # Serve the built React SPA so the backend works as a single deployed web application.
 dist_dir = Path(settings.frontend_dist)
