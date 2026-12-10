@@ -1,10 +1,16 @@
 import axios, { AxiosError } from 'axios'
 
+const CLOUD_API_BASE = 'https://sentinelai-backend-wlsj.onrender.com/api/v1'
+
 function resolveApiBase() {
   const configured = import.meta.env.VITE_API_URL?.trim()
   if (configured) return configured.replace(/\/$/, '')
-  if (typeof window !== 'undefined' && window.location.protocol.startsWith('http') && window.location.port !== '5173') {
-    return `${window.location.origin}/api/v1`
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname
+    if (host.endsWith('.vercel.app')) return CLOUD_API_BASE
+    if (window.location.protocol.startsWith('http') && window.location.port !== '5173' && window.location.port !== '5174') {
+      return `${window.location.origin}/api/v1`
+    }
   }
   return 'http://localhost:8001/api/v1'
 }

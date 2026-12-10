@@ -1,0 +1,15 @@
+name: Keep-Alive 24/7 Cloud Backend
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping SentinelAI Render backend /health
+        run: |
+          curl -fsS --max-time 30 https://sentinelai-backend-wlsj.onrender.com/health
+          echo ""
