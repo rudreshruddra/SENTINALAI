@@ -11,7 +11,6 @@ from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.guard import router as guard_router
 from app.api.routes import router as core_router
-from app.api.v4 import router as v4_router
 from app.core.config import BACKEND_DIR, get_settings
 from app.database import ensure_schema
 from app.services.realtime import hub
@@ -53,12 +52,11 @@ async def unhandled(_: Request, exc: Exception):
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(guard_router, prefix="/api/v1")
 app.include_router(admin_router, prefix="/api/v1")
-app.include_router(v4_router, prefix="/api/v1")
 app.include_router(core_router, prefix="/api/v1", tags=["SentinelAI"])
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "version": "1.0.0", "edition": "SentinelAI 4.0 Ultimate"}
+    return {"status": "ok", "version": "1.0.0"}
 
 @app.get("/api/v1/public/status")
 def public_status():

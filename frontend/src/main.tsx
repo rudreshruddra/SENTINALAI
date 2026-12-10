@@ -17,16 +17,6 @@ import { LiveProtection } from './pages/LiveProtection'
 import { SafetyCenter } from './pages/SafetyCenter'
 import { Settings } from './pages/Settings'
 import { Threats } from './pages/Threats'
-import { DecoyEnvironment } from './pages/v4/DecoyEnvironment'
-import { EmergencyDefense } from './pages/v4/EmergencyDefense'
-import { EvidenceVault } from './pages/v4/EvidenceVault'
-import { GuardianNetwork } from './pages/v4/GuardianNetwork'
-import { IncidentInvestigation } from './pages/v4/IncidentInvestigation'
-import { OfflineIntelligence } from './pages/v4/OfflineIntelligence'
-import { PrivacyIntelligence } from './pages/v4/PrivacyIntelligence'
-import { SafetyJourney } from './pages/v4/SafetyJourney'
-import { ThreatIntelligence } from './pages/v4/ThreatIntelligence'
-import { TrustManagement } from './pages/v4/TrustManagement'
 
 const client = new QueryClient({
   defaultOptions: {
@@ -65,16 +55,6 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route path="contacts" element={<Contacts />} />
             <Route path="assistant" element={<Assistant />} />
             <Route path="settings" element={<Settings />} />
-            <Route path="v4/threats" element={<ThreatIntelligence />} />
-            <Route path="v4/investigations" element={<IncidentInvestigation />} />
-            <Route path="v4/vault" element={<EvidenceVault />} />
-            <Route path="v4/network" element={<GuardianNetwork />} />
-            <Route path="v4/offline" element={<OfflineIntelligence />} />
-            <Route path="v4/emergency" element={<EmergencyDefense />} />
-            <Route path="v4/privacy" element={<PrivacyIntelligence />} />
-            <Route path="v4/trust" element={<TrustManagement />} />
-            <Route path="v4/decoy" element={<DecoyEnvironment />} />
-            <Route path="v4/journey" element={<SafetyJourney />} />
           </Route>
           <Route path="/admin" element={<AdminOnly />}>
             <Route index element={<Admin />} />
