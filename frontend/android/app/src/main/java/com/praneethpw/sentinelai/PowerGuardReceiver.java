@@ -4,11 +4,12 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import androidx.core.content.ContextCompat;
 
 /**
  * Listens for Android power-off (ACTION_SHUTDOWN / QUICKBOOT_POWEROFF) and
- * reboot (BOOT_COMPLETED) broadcasts so SentinelAI preserves exact shutdown
- * timestamps and forces Guard Lock immediately upon next launch.
+ * reboot (BOOT_COMPLETED) broadcasts so SentinelAI preserves shutdown
+ * timestamps and automatically restarts 24/7 SentinelGuardService on boot.
  */
 public class PowerGuardReceiver extends BroadcastReceiver {
     public static final String PREFS_NAME = "sentinel_power_guard";
@@ -35,6 +36,15 @@ public class PowerGuardReceiver extends BroadcastReceiver {
             ed.putBoolean(KEY_PENDING_ALERT, true);
             ed.putString(KEY_LAST_EVENT, "boot_resume");
             ed.apply();
+
+            SharedPreferences bgPrefs = context.getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE);
+            if (bgPrefs.getBoolean(SentinelGuardService.KEY_ENABLED, false)
+                    && bgPrefs.getBoolean(SentinelGuardService.KEY_AUTO_BOOT, true)) {
+                try {
+                    ContextCompat.startForegroundService(context, new Intent(context, SentinelGuardService.class));
+                } catch (Exception ignored) {
+                }
+            }
         }
     }
 }

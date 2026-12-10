@@ -3,6 +3,7 @@ import { AlertTriangle, Camera, Delete, Lock, ShieldAlert, Video, Volume2, Volum
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isAlarmActive, notifyDevice, startAlarm, stopAlarm } from '../lib/alarm'
 import { api, apiError } from '../lib/api'
+import { loadPersistentShieldPrefs } from '../lib/backgroundShield'
 
 type UnlockResponse = {
   result: 'owner' | 'granted' | 'denied' | 'duress'
@@ -13,22 +14,54 @@ type UnlockResponse = {
   actions: { photo?: boolean; video?: boolean; alarm?: boolean; video_seconds?: number; silent_duress?: boolean }
 }
 
-async function readQuickLocation(): Promise<{ lat: string; lon: string }> {
-  if (!('geolocation' in navigator)) return { lat: '', lon: '' }
+async function readQuickLocation(): Promise<{ lat: string; lon: string; accuracy: number }> {
+  if (!('geolocation' in navigator)) return { lat: '', lon: '', accuracy: 0 }
   return new Promise((resolve) => {
-    const timer = window.setTimeout(() => resolve({ lat: '', lon: '' }), 2500)
+    const timer = window.setTimeout(() => resolve({ lat: '', lon: '', accuracy: 0 }), 3500)
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         clearTimeout(timer)
-        resolve({ lat: String(pos.coords.latitude), lon: String(pos.coords.longitude) })
+        resolve({
+          lat: String(pos.coords.latitude),
+          lon: String(pos.coords.longitude),
+          accuracy: Math.round(pos.coords.accuracy || 0),
+        })
       },
       () => {
-        clearTimeout(timer)
-        resolve({ lat: '', lon: '' })
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            clearTimeout(timer)
+            resolve({
+              lat: String(pos.coords.latitude),
+              lon: String(pos.coords.longitude),
+              accuracy: Math.round(pos.coords.accuracy || 0),
+            })
+          },
+          () => {
+            clearTimeout(timer)
+            resolve({ lat: '', lon: '', accuracy: 0 })
+          },
+          { enableHighAccuracy: false, maximumAge: 120000, timeout: 2000 },
+        )
       },
-      { maximumAge: 60000, timeout: 2200 },
+      { enableHighAccuracy: true, maximumAge: 30000, timeout: 2200 },
     )
   })
+}
+
+async function autoTrackIntruderLocation(): Promise<{ lat: string; lon: string; accuracy: number }> {
+  const prefs = loadPersistentShieldPrefs()
+  const loc = await readQuickLocation()
+  if (prefs.autoGpsOnIntruder && loc.lat && loc.lon) {
+    void api
+      .post('/location/update', {
+        latitude: Number(loc.lat),
+        longitude: Number(loc.lon),
+        accuracy_meters: loc.accuracy || 50,
+      })
+      .catch(() => {})
+  }
+  return loc
 }
 
 export function GuardLockOverlay({
@@ -114,8 +147,9 @@ export function GuardLockOverlay({
 
   const captureEvidence = useCallback(async (kind: 'photo' | 'video', seconds: number, attemptCount: number, alarm: boolean) => {
     const deviceLabel = `${navigator.platform || 'Device'} (${navigator.userAgent.includes('Android') ? 'Android' : 'Web'})`
+    const loc = await autoTrackIntruderLocation()
     if (!navigator.mediaDevices?.getUserMedia) {
-      await api.post('/guard/incidents/note', { attempts: attemptCount, device_label: deviceLabel, reason: 'Camera API unavailable', alarm }).catch(() => {})
+      await api.post('/guard/incidents/note', { attempts: attemptCount, device_label: deviceLabel, reason: 'Camera API unavailable', alarm, latitude: loc.lat, longitude: loc.lon }).catch(() => {})
       void client.invalidateQueries({ queryKey: ['guard-incidents'] })
       void client.invalidateQueries({ queryKey: ['guard-map-status'] })
       void client.invalidateQueries({ queryKey: ['alerts'] })
@@ -129,8 +163,6 @@ export function GuardLockOverlay({
       if (!acquired) throw new Error('Camera unavailable')
       const stream = acquired.stream
       const video = videoRef.current
-
-      const loc = await readQuickLocation()
       let blob: Blob | null = null
       let filename = kind === 'photo' ? 'intruder.jpg' : 'intruder.webm'
 
@@ -184,7 +216,7 @@ export function GuardLockOverlay({
       setCapturing(null)
     }
     if (!uploaded) {
-      await api.post('/guard/incidents/note', { attempts: attemptCount, device_label: deviceLabel, reason: 'Camera permission denied or no camera', alarm }).catch(() => {})
+      await api.post('/guard/incidents/note', { attempts: attemptCount, device_label: deviceLabel, reason: 'Camera permission denied or no camera', alarm, latitude: loc.lat, longitude: loc.lon }).catch(() => {})
     }
     void client.invalidateQueries({ queryKey: ['guard-incidents'] })
     void client.invalidateQueries({ queryKey: ['guard-map-status'] })

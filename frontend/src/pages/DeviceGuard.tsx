@@ -25,6 +25,15 @@ import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilte
 import { PowerOffShieldCard } from '../components/PowerOffShieldCard'
 import { SecureImage } from '../components/SecureImage'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
+import {
+  getNativeBackgroundStatus,
+  isAndroidNativeApp,
+  loadPersistentShieldPrefs,
+  requestAndroidBatteryExemption,
+  saveAndApplyShieldPrefs,
+  syncNativeBackgroundService,
+  type PersistentShieldPrefs,
+} from '../lib/backgroundShield'
 
 type GuardConfig = {
   configured: boolean
@@ -109,6 +118,37 @@ export function DeviceGuard() {
   const [disablePassword, setDisablePassword] = useState('')
   const [anchorLabel, setAnchorLabel] = useState('Safe Anchor')
   const [trackingGps, setTrackingGps] = useState(false)
+  const [shieldPrefs, setShieldPrefs] = useState<PersistentShieldPrefs>(() => loadPersistentShieldPrefs())
+  const [bgStatus, setBgStatus] = useState<{ native: boolean; running: boolean; ignoringBatteryOptimizations: boolean }>({
+    native: isAndroidNativeApp(),
+    running: false,
+    ignoringBatteryOptimizations: true,
+  })
+
+  useEffect(() => {
+    void getNativeBackgroundStatus().then((st) => {
+      setBgStatus({
+        native: st.native,
+        running: st.running,
+        ignoringBatteryOptimizations: st.ignoringBatteryOptimizations,
+      })
+    })
+  }, [])
+
+  const updatePersistentShield = async (patch: Partial<PersistentShieldPrefs>) => {
+    const next = await saveAndApplyShieldPrefs(patch)
+    setShieldPrefs(next)
+    const st = await getNativeBackgroundStatus()
+    setBgStatus({
+      native: st.native,
+      running: st.running,
+      ignoringBatteryOptimizations: st.ignoringBatteryOptimizations,
+    })
+    setFeedback({
+      kind: 'ok',
+      text: 'Persistent 24/7 protection settings saved permanently — active until you change them.',
+    })
+  }
   const [draft, setDraft] = useState<GuardConfig | null>(null)
   const [grantForm, setGrantForm] = useState({ name: '', relationship: '', pin: '', expires_hours: '', face_path: '' })
   const [grantFaceFile, setGrantFaceFile] = useState<File | null>(null)
@@ -184,7 +224,8 @@ export function DeviceGuard() {
       }),
     onSuccess: () => {
       setDisablePassword('')
-      setFeedback({ kind: 'ok', text: 'Device Guard protection rules updated.' })
+      void syncNativeBackgroundService()
+      setFeedback({ kind: 'ok', text: 'Device Guard protection rules saved permanently (active until you change them).' })
       void client.invalidateQueries({ queryKey: ['guard'] })
       void client.invalidateQueries({ queryKey: ['alerts'] })
     },
@@ -690,7 +731,13 @@ export function DeviceGuard() {
                     type="checkbox"
                     className="h-4 w-4"
                     checked={draft.lock_on_move}
-                    onChange={(e) => setDraft({ ...draft, lock_on_move: e.target.checked })}
+                    onChange={(e) => {
+                      const checked = e.target.checked
+                      setDraft({ ...draft, lock_on_move: checked })
+                      if (checked && !draft.anchor_lat && !draft.anchor_lon) {
+                        setAnchor()
+                      }
+                    }}
                   />
                   Lock device if moved to another place
                 </label>
@@ -740,6 +787,20 @@ export function DeviceGuard() {
                     {trackingGps ? 'Reading GPS...' : 'Track GPS & Save Anchor'}
                   </button>
                 </div>
+                <label className="flex items-center justify-between gap-2 rounded-md border border-lime/25 bg-lime/5 px-2.5 py-2 text-xs text-slate-200">
+                  <span>
+                    <strong className="text-lime">Auto-track live GPS on intruder / non-owner</strong>
+                    <span className="block text-[11px] text-slate-400">
+                      Automatically captures &amp; updates live GPS whenever a non-owner fails PIN or face verification.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4 shrink-0"
+                    checked={shieldPrefs.autoGpsOnIntruder}
+                    onChange={(e) => void updatePersistentShield({ autoGpsOnIntruder: e.target.checked })}
+                  />
+                </label>
                 {draft.anchor_lat && draft.anchor_lon ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2">
                     <p className="text-lime">
@@ -767,6 +828,47 @@ export function DeviceGuard() {
                   <p>No GPS anchor saved yet — select an active person or label and click Track GPS &amp; Save Anchor.</p>
                 )}
               </div>
+            </div>
+
+            <div className="rounded-lg border border-lime/30 bg-lime/5 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold uppercase tracking-wider text-lime">
+                  24/7 Always-On Background Protection
+                </p>
+                <span className="rounded-full bg-lime/15 px-2 py-0.5 text-[10px] font-semibold text-lime">
+                  {shieldPrefs.alwaysOnEnabled ? (bgStatus.running ? 'RUNNING 24/7' : 'SAVED PERMANENTLY') : 'PAUSED'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Once configured, your rules stay permanently saved until you change them. On Android, SentinelAI runs a persistent Foreground Protection Service so monitoring &amp; live GPS continue even when the app is closed.
+              </p>
+              <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
+                <span>Keep monitoring 24/7 even when SentinelAI app is closed</span>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0"
+                  checked={shieldPrefs.alwaysOnEnabled}
+                  onChange={(e) => void updatePersistentShield({ alwaysOnEnabled: e.target.checked })}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
+                <span>Auto-resume protection automatically after phone restart</span>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0"
+                  checked={shieldPrefs.autoStartOnBoot}
+                  onChange={(e) => void updatePersistentShield({ autoStartOnBoot: e.target.checked })}
+                />
+              </label>
+              {bgStatus.native && !bgStatus.ignoringBatteryOptimizations && (
+                <button
+                  type="button"
+                  onClick={() => void requestAndroidBatteryExemption()}
+                  className="w-full rounded-md border border-lime/40 bg-lime/15 px-3 py-2 text-xs font-semibold text-lime hover:bg-lime/25"
+                >
+                  Allow Unrestricted Battery (Prevents Android from closing SentinelAI)
+                </button>
+              )}
             </div>
 
             {turningOff && (

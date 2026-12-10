@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bell,
   Clock,
+  Download,
   HeartPulse,
   LayoutDashboard,
   Lock,
@@ -20,7 +21,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useRealtime } from '../hooks/useRealtime'
 import { notifyDevice, startAlarm } from '../lib/alarm'
-import { API_ORIGIN, api, clearSession, getStoredUser } from '../lib/api'
+import { api, clearSession, getStoredUser } from '../lib/api'
+import { isAndroidNativeApp, syncNativeBackgroundService } from '../lib/backgroundShield'
 import { GuardLockOverlay } from './GuardLockOverlay'
 import { Logo } from './Logo'
 import { QuickHandoffModal, type HandoffSession } from './QuickHandoffModal'
@@ -53,6 +55,7 @@ const userNav = [
   [ShieldAlert, 'Threats', '/app/threats'],
   [Users, 'Contacts', '/app/contacts'],
   [MessageSquareText, 'Assistant', '/app/assistant'],
+  [Download, 'Updates', '/app/updates'],
   [Settings, 'Settings', '/app/settings'],
 ] as const
 
@@ -120,7 +123,8 @@ export function AppShell() {
   })
   const [dismissedApkTs, setDismissedApkTs] = useState<number>(() => Number(localStorage.getItem('sentinel_seen_apk_ts') || '0'))
   const hasNewApk = Boolean(
-    apkInfo.data?.available &&
+    isAndroidNativeApp() &&
+      apkInfo.data?.available &&
       apkInfo.data.version_ts > 0 &&
       dismissedApkTs > 0 &&
       apkInfo.data.version_ts > dismissedApkTs,
@@ -131,6 +135,12 @@ export function AppShell() {
       setDismissedApkTs(apkInfo.data.version_ts)
     }
   }, [apkInfo.data, dismissedApkTs])
+
+  useEffect(() => {
+    if (me.data) {
+      void syncNativeBackgroundService()
+    }
+  }, [me.data])
 
   useEffect(() => {
     if (guard.data?.enabled && guard.data.lock_on_open && !sessionStorage.getItem('sentinel_guard_unlocked')) {
@@ -509,7 +519,10 @@ export function AppShell() {
                 }
               >
                 <Icon size={17} />
-                {label}
+                <span className="flex-1">{label}</span>
+                {path === '/app/updates' && hasNewApk && (
+                  <span className="h-2 w-2 rounded-full bg-lime" title="Update available" />
+                )}
               </NavLink>
             ))}
 
@@ -538,37 +551,6 @@ export function AppShell() {
         </aside>
 
         <main className="min-w-0 flex-1 p-4 pb-28 sm:p-6 sm:pb-28 lg:p-8 lg:pb-8">
-          {hasNewApk && apkInfo.data && (
-            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-lime/40 bg-lime/10 px-4 py-2.5 text-xs text-lime">
-              <span>
-                <strong>New SentinelAI Android update ready</strong> ({(apkInfo.data.size_bytes / 1_000_000).toFixed(1)} MB) — tap to download &amp; install wirelessly.
-              </span>
-              <div className="flex items-center gap-2">
-                <a
-                  href={`${API_ORIGIN}${apkInfo.data.download_url}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => {
-                    localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data!.version_ts))
-                    setDismissedApkTs(apkInfo.data!.version_ts)
-                  }}
-                  className="rounded bg-lime px-3 py-1 font-bold text-ink hover:opacity-90"
-                >
-                  Update App Now
-                </a>
-                <button
-                  type="button"
-                  onClick={() => {
-                    localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data!.version_ts))
-                    setDismissedApkTs(apkInfo.data!.version_ts)
-                  }}
-                  className="text-slate-300 hover:text-white"
-                >
-                  Later
-                </button>
-              </div>
-            </div>
-          )}
           {guard.data && !guard.data.configured && !location.pathname.startsWith('/app/guard') && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-cyan/40 bg-cyan/10 px-4 py-3 text-xs text-cyan">
               <span>
