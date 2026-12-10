@@ -131,9 +131,9 @@ async function main() {
   dash.addRow(['SentinelAI QA Analytics Dashboard', 'Value'])
   styleHeader(dash.getRow(1))
   dash.addRows([
-    ['Total Test Cases', { formula: "'EXECUTIVE SUMMARY'!B4" }],
-    ['Passed Test Cases', { formula: "'EXECUTIVE SUMMARY'!B5" }],
-    ['Failed Test Cases', { formula: "'EXECUTIVE SUMMARY'!B6" }],
+    ['Total Test Cases', { formula: "'EXECUTIVE SUMMARY'!B5" }],
+    ['Passed Test Cases', { formula: "'EXECUTIVE SUMMARY'!B6" }],
+    ['Failed Test Cases', { formula: "'EXECUTIVE SUMMARY'!B7" }],
     ['Blocked Tests', android.length ? 0 : 1],
     ['Overall Pass %', totalTests ? `${((totalPass / totalTests) * 100).toFixed(1)}%` : '0.0%'],
     ['Selenium Pass Rate', web.length ? `${((webPass / web.length) * 100).toFixed(1)}%` : '0.0%'],

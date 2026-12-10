@@ -195,8 +195,8 @@ jobs:
       - name: Stage latest & historical reports
         run: |
           mkdir -p frontend/dist/reports/latest "frontend/dist/reports/history/build-${{ github.run_number }}"
-          cp -r qa-bundle/* frontend/dist/reports/latest/ 2>/dev/null || true
-          cp -r qa-bundle/* "frontend/dist/reports/history/build-${{ github.run_number }}/" 2>/dev/null || true
+          find qa-bundle -type f -exec cp {} frontend/dist/reports/latest/ \; 2>/dev/null || true
+          find qa-bundle -type f -exec cp {} "frontend/dist/reports/history/build-${{ github.run_number }}/" \; 2>/dev/null || true
       - uses: actions/upload-pages-artifact@v3
         with: { path: frontend/dist }
       - id: deployment

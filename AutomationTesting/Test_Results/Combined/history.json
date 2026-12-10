@@ -1,5 +1,15 @@
 [
   {
+    "buildId": "local-1796866505300",
+    "date": "2026-12-10T01:35:05.300Z",
+    "type": "Web + Android + Load + DAST",
+    "total": 5,
+    "passed": 5,
+    "failed": 0,
+    "duration": "30.06s",
+    "result": "PASS"
+  },
+  {
     "buildId": "local-1796842181286",
     "date": "2026-12-09T18:49:41.286Z",
     "type": "Web + Android + Load + DAST",
