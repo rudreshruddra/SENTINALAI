@@ -8,12 +8,12 @@ jobs:
   android-e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Build Android debug APK
@@ -30,7 +30,7 @@ jobs:
           NODE_PATH=appium/node_modules npx --prefix appium mocha appium/tests/12_e2e/mega_android_1100.test.js --reporter spec
       - name: Upload Android APK & test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: android-e2e-artifacts
           path: |

@@ -11,10 +11,10 @@ jobs:
     name: "🌐 Selenium — Website Tests (300)"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: '3.12' }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: '22' }
       - name: Build frontend & run 300 Selenium Website + UI tests
         env:
@@ -35,7 +35,7 @@ jobs:
           curl -sf http://127.0.0.1:8001/health >/dev/null
           npm --prefix AutomationTesting/SeleniumWeb run test:250
           npm --prefix AutomationTesting/SeleniumWeb run test:ui50
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: master-selenium-300
@@ -47,10 +47,10 @@ jobs:
     name: "📱 Appium — Android Tests (300)"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: '21' }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: '22' }
       - name: Build Android Debug APK
         env:
@@ -81,7 +81,7 @@ jobs:
           script: |
             sed -i 's/\r$//' AutomationTesting/AppiumMobile/ci-run.sh
             bash AutomationTesting/AppiumMobile/ci-run.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: master-appium-300
@@ -91,10 +91,10 @@ jobs:
     name: "🔬 Unit Tests — API (300)"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: '3.12' }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: '22' }
       - name: Run 300 API Unit Tests
         env:
@@ -109,7 +109,7 @@ jobs:
             sleep 1
           done
           npm --prefix AutomationTesting run test:api300
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: master-api-300
@@ -119,10 +119,10 @@ jobs:
     name: "✅ Validation Tests (300)"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: '3.12' }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: '22' }
       - name: Run 300 Validation Tests
         env:
@@ -137,7 +137,7 @@ jobs:
             sleep 1
           done
           npm --prefix AutomationTesting run test:val300
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: master-val-300
@@ -147,10 +147,10 @@ jobs:
     name: "🚀 Deployment Status (300)"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: '3.12' }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: '22' }
       - name: Build frontend & run 300 Deployment Status Tests
         env:
@@ -167,7 +167,7 @@ jobs:
             sleep 1
           done
           npm --prefix AutomationTesting run test:dep300
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: master-dep-300
@@ -177,10 +177,10 @@ jobs:
     name: "📊 Load Testing — Performance (300)"
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with: { python-version: '3.12' }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: '22' }
       - name: Run 300 Load & Performance Tests
         env:
@@ -195,7 +195,7 @@ jobs:
             sleep 1
           done
           npm --prefix AutomationTesting run test:perf300
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: master-perf-300
@@ -213,10 +213,10 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: '22' }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { path: AutomationTesting/downloaded-master }
       - name: Compile 1,800-Test Master Excel + HTML Report & Enforce Zero-Failure Gate
         env:
@@ -226,7 +226,7 @@ jobs:
           find AutomationTesting/downloaded-master -name '*.json' -exec cp {} AutomationTesting/Test_Results/Master1800/ \; 2>/dev/null || true
           npm install --prefix AutomationTesting
           npm --prefix AutomationTesting run report:1800
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: master-1800-qa-report
