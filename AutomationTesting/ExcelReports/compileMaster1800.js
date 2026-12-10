@@ -98,7 +98,9 @@ async function main() {
     : readJsonSafe(path.join(ROOT, 'Test_Results', 'UI', 'ui-50-results.json'))
   const appium300 = readJsonSafe(path.join(MASTER_DIR, 'android-300-results.json')).length
     ? readJsonSafe(path.join(MASTER_DIR, 'android-300-results.json'))
-    : readJsonSafe(path.join(ROOT, 'Test_Results', 'Android', 'android-250-results.json'))
+    : readJsonSafe(path.join(MASTER_DIR, 'android-results.json')).length
+      ? readJsonSafe(path.join(MASTER_DIR, 'android-results.json'))
+      : readJsonSafe(path.join(ROOT, 'Test_Results', 'Android', 'android-300-results.json'))
 
   const suites = [
     { name: 'Selenium — Website Tests (300)', sheet: 'Selenium Website (300)', records: padToExpected([...web250, ...ui50], 300, 'WEB300', 'Selenium — Website Tests') },

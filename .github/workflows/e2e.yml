@@ -67,6 +67,9 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Run 300 Appium Android Tests on Emulator
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          WDIO_SPEC: ./tests/suite_300.test.js
+          ANDROID_RESULTS_FILE: android-300-results.json
         with:
           api-level: 29
           target: default
@@ -76,15 +79,13 @@ jobs:
           disable-animations: true
           emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           script: |
-            export WDIO_SPEC=./tests/suite_300.test.js
-            export ANDROID_RESULTS_FILE=android-300-results.json
             sed -i 's/\r$//' AutomationTesting/AppiumMobile/ci-run.sh
             bash AutomationTesting/AppiumMobile/ci-run.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: master-appium-300
-          path: AutomationTesting/Test_Results/Android/android-300-results.json
+          path: AutomationTesting/Test_Results/Android/
 
   unit-api-300:
     name: "🔬 Unit Tests — API (300)"
