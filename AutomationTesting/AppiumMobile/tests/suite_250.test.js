@@ -228,7 +228,7 @@ describe('SentinelAI Appium Android WebView E2E Suite (250 Tests)', function () 
       ['MOB-096', 'Verify root landing route (/) is configured', '/'],
       ['MOB-097', 'Verify Dashboard route (/dashboard) is configured', '/dashboard'],
       ['MOB-098', 'Verify Live Protection route (/live) is configured', '/live'],
-      ['MOB-099', 'Verify Evidence & Map route (/evidence-map) is configured', '/evidence-map'],
+      ['MOB-099', 'Verify Evidence & Map route (/app/evidence) is configured', '/app/evidence'],
       ['MOB-100', 'Verify Threats / Security Inbox route (/threats) is configured', '/threats'],
       ['MOB-101', 'Verify Safety Center route (/safety) is configured', '/safety'],
       ['MOB-102', 'Verify AI Assistant route (/assistant) is configured', '/assistant'],
