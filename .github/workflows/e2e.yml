@@ -1,0 +1,235 @@
+name: Scale E2E suites to 1800 test cases (6 x 300)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  selenium-website-300:
+    name: "🌐 Selenium — Website Tests (300)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Build frontend & run 300 Selenium Website + UI tests
+        env:
+          VITE_API_URL: /api/v1
+          TEST_BASE_URL: http://127.0.0.1:8001
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
+          HEADLESS: 'true'
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend build
+          pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting/SeleniumWeb
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8001/health >/dev/null
+          npm --prefix AutomationTesting/SeleniumWeb run test:250
+          npm --prefix AutomationTesting/SeleniumWeb run test:ui50
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: master-selenium-300
+          path: |
+            AutomationTesting/Test_Results/Web/web-250-results.json
+            AutomationTesting/Test_Results/UI/ui-50-results.json
+
+  appium-android-300:
+    name: "📱 Appium — Android Tests (300)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Build Android Debug APK
+        env:
+          VITE_API_URL: /api/v1
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend android:sync
+          echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > frontend/android/local.properties
+          chmod +x frontend/android/gradlew
+          cd frontend/android && bash ./gradlew assembleDebug -Dorg.gradle.java.home="$JAVA_HOME" --no-daemon
+      - name: Enable KVM hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run 300 Appium Android Tests on Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 29
+          target: default
+          arch: x86_64
+          profile: Nexus 6
+          emulator-boot-timeout: 600
+          disable-animations: true
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          script: |
+            export WDIO_SPEC=./tests/suite_300.test.js
+            export ANDROID_RESULTS_FILE=android-300-results.json
+            sed -i 's/\r$//' AutomationTesting/AppiumMobile/ci-run.sh
+            bash AutomationTesting/AppiumMobile/ci-run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: master-appium-300
+          path: AutomationTesting/Test_Results/Android/android-300-results.json
+
+  unit-api-300:
+    name: "🔬 Unit Tests — API (300)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Run 300 API Unit Tests
+        env:
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
+        run: |
+          pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          npm --prefix AutomationTesting run test:api300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: master-api-300
+          path: AutomationTesting/Test_Results/Master1800/unit-api-300.json
+
+  validation-300:
+    name: "✅ Validation Tests (300)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Run 300 Validation Tests
+        env:
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
+        run: |
+          pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          npm --prefix AutomationTesting run test:val300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: master-val-300
+          path: AutomationTesting/Test_Results/Master1800/validation-300.json
+
+  deployment-status-300:
+    name: "🚀 Deployment Status (300)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Build frontend & run 300 Deployment Status Tests
+        env:
+          VITE_API_URL: /api/v1
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend build
+          pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          npm --prefix AutomationTesting run test:dep300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: master-dep-300
+          path: AutomationTesting/Test_Results/Master1800/deployment-300.json
+
+  load-performance-300:
+    name: "📊 Load Testing — Performance (300)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Run 300 Load & Performance Tests
+        env:
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
+        run: |
+          pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          npm --prefix AutomationTesting run test:perf300
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: master-perf-300
+          path: AutomationTesting/Test_Results/Master1800/load-perf-300.json
+
+  compile-master-report:
+    name: "📊 Compile Master Report & Approval Gate (1,800)"
+    needs:
+      - selenium-website-300
+      - appium-android-300
+      - unit-api-300
+      - validation-300
+      - deployment-status-300
+      - load-performance-300
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/download-artifact@v4
+        with: { path: AutomationTesting/downloaded-master }
+      - name: Compile 1,800-Test Master Excel + HTML Report & Enforce Zero-Failure Gate
+        env:
+          ENFORCE_APPROVAL_GATE: 'true'
+        run: |
+          mkdir -p AutomationTesting/Test_Results/Master1800
+          find AutomationTesting/downloaded-master -name '*.json' -exec cp {} AutomationTesting/Test_Results/Master1800/ \; 2>/dev/null || true
+          npm install --prefix AutomationTesting
+          npm --prefix AutomationTesting run report:1800
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: master-1800-qa-report
+          path: |
+            AutomationTesting/ExcelReports/master-1800-report.xlsx
+            AutomationTesting/Test_Results/Master1800/master-1800-dashboard.html
+            AutomationTesting/Test_Results/Master1800/master-1800-summary.json

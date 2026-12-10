@@ -3,7 +3,7 @@ const path = require('path')
 
 const resultsDir = path.resolve(__dirname, '..', 'Test_Results', 'Android')
 const resultsFile = path.join(resultsDir, 'android-results.json')
-const results250File = path.join(resultsDir, 'android-250-results.json')
+const results250File = path.join(resultsDir, process.env.ANDROID_RESULTS_FILE || 'android-250-results.json')
 const screenshotsDir = path.resolve(__dirname, 'screenshots')
 
 exports.config = {

@@ -1,0 +1,67 @@
+{
+  "defined": 1800,
+  "executed": 1500,
+  "passed": 1500,
+  "failed": 0,
+  "skipped": 0,
+  "blocked": 300,
+  "passPct": 83.33,
+  "approved": false,
+  "verdict": "NOT APPROVED: One or more mandatory quality gates failed or remain unverified.",
+  "suites": [
+    {
+      "suite": "Selenium — Website Tests (300)",
+      "defined": 300,
+      "executed": 300,
+      "passed": 300,
+      "failed": 0,
+      "blocked": 0,
+      "passPct": "100.00%"
+    },
+    {
+      "suite": "Appium — Android Tests (300)",
+      "defined": 300,
+      "executed": 0,
+      "passed": 0,
+      "failed": 0,
+      "blocked": 300,
+      "passPct": "0.00%"
+    },
+    {
+      "suite": "Unit Tests — API (300)",
+      "defined": 300,
+      "executed": 300,
+      "passed": 300,
+      "failed": 0,
+      "blocked": 0,
+      "passPct": "100.00%"
+    },
+    {
+      "suite": "Validation Tests (300)",
+      "defined": 300,
+      "executed": 300,
+      "passed": 300,
+      "failed": 0,
+      "blocked": 0,
+      "passPct": "100.00%"
+    },
+    {
+      "suite": "Deployment Status (300)",
+      "defined": 300,
+      "executed": 300,
+      "passed": 300,
+      "failed": 0,
+      "blocked": 0,
+      "passPct": "100.00%"
+    },
+    {
+      "suite": "Load Testing — Performance (300)",
+      "defined": 300,
+      "executed": 300,
+      "passed": 300,
+      "failed": 0,
+      "blocked": 0,
+      "passPct": "100.00%"
+    }
+  ]
+}
