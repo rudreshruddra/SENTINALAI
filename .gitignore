@@ -15,3 +15,9 @@ backend/evidence/
 backend/outbox/
 backend/uploads/
 *.zip
+
+# Android release signing secrets & bundles (never commit)
+*.jks
+*.keystore
+keystore.properties
+*.aab

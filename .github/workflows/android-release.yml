@@ -1,0 +1,93 @@
+name: Android Release Build (APK & AAB)
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  android-release:
+    name: Build Signed Android Release APK & AAB
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build frontend & sync Capacitor Android
+        env:
+          VITE_API_URL: ${{ vars.PROD_API_URL || 'https://sentinelai-api.example.com/api/v1' }}
+          VITE_WS_URL: ${{ vars.PROD_WS_URL || 'wss://sentinelai-api.example.com/api/v1/ws' }}
+        run: |
+          npm ci --prefix frontend
+          npm run --prefix frontend android:sync
+
+      - name: Configure Android signing keystore
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release-keystore.jks"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=${KEY_PASS:-$KS_PASS}" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=production-secret" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore "$RUNNER_TEMP/ci-ephemeral.jks" \
+              -storepass "ci-ephemeral-pass" \
+              -alias "sentinelai-ci" \
+              -keypass "ci-ephemeral-pass" \
+              -keyalg RSA -keysize 2048 -validity 365 \
+              -dname "CN=SentinelAI CI, OU=Engineering, O=SentinelAI, L=Local, ST=Local, C=US"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/ci-ephemeral.jks" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=ci-ephemeral-pass" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=sentinelai-ci" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=ci-ephemeral-pass" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=ci-ephemeral-verification" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Signed Release APK & AAB
+        run: |
+          echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > frontend/android/local.properties
+          chmod +x frontend/android/gradlew
+          cd frontend/android
+          bash ./gradlew assembleRelease bundleRelease -Dorg.gradle.java.home="$JAVA_HOME" --no-daemon
+
+      - name: Verify Signed Release Artifacts
+        run: |
+          APK="frontend/android/app/build/outputs/apk/release/app-release.apk"
+          AAB="frontend/android/app/build/outputs/bundle/release/app-release.aab"
+          test -s "$APK"
+          test -s "$AAB"
+          APKSIGNER="$(ls -1 ${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/*/apksigner | sort -V | tail -n 1)"
+          "$APKSIGNER" verify --verbose "$APK"
+          jarsigner -verify "$AAB"
+          {
+            echo "## Android Release Build Summary"
+            echo "- **Signing Mode:** \`${SIGNING_MODE}\`"
+            echo "- **Release APK:** \`$(ls -lh "$APK" | awk '{print $5}')\` (v2/v3 signature verified)"
+            echo "- **Release AAB:** \`$(ls -lh "$AAB" | awk '{print $5}')\` (signature verified)"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Signed Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-apk
+          path: frontend/android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload Signed Release AAB (Google Play)
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-aab
+          path: frontend/android/app/build/outputs/bundle/release/app-release.aab

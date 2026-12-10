@@ -2,10 +2,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, CircleAlert, Copy, ExternalLink, MapPin, MessageCircle, Radio, ShieldAlert, Users, X } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { useRealtime } from '../hooks/useRealtime'
 import { api } from '../lib/api'
 
 type Contact = { id: number; name: string; phone: string; relationship: string }
+type SafetyAlert = { id: number; title: string; description: string; severity: string; occurred_at: string; acknowledged: boolean }
 type Context = {
   readiness_score: number
   status: string
@@ -23,11 +25,18 @@ export function SafetyCenter() {
   const [draftMsg, setDraftMsg] = useState('')
   const [copied, setCopied] = useState(false)
   const [checkNotice, setCheckNotice] = useState('')
+  const [historyFilter, setHistoryFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
 
   const context = useQuery({
     queryKey: ['live-context'],
     queryFn: async () => (await api.get<Context>('/security/live-context')).data,
     refetchInterval: 10000,
+  })
+
+  const alerts = useQuery({
+    queryKey: ['alerts'],
+    queryFn: async () => (await api.get<SafetyAlert[]>('/alerts')).data,
+    refetchInterval: 15000,
   })
 
   const safetyCheck = useMutation({
@@ -192,6 +201,48 @@ export function SafetyCenter() {
             Add a safety circle member before running a connected safety check.
           </div>
         )}
+      </section>
+
+      <section className="glass mt-5 rounded-lg p-6 space-y-4">
+        <div>
+          <h2 className="font-semibold">Safety Check History</h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Search your recorded safety checks and boundary checks by keyword, date, or time.
+          </p>
+        </div>
+        {(() => {
+          const safetyEvents = (alerts.data || []).filter((a) => {
+            const t = `${a.title} ${a.description}`.toLowerCase()
+            return t.includes('safety check') || t.includes('security check') || t.includes('boundary')
+          })
+          const visible = safetyEvents.filter((a) => matchesIssueFilter(a.occurred_at, [a.title, a.description, a.severity], historyFilter))
+          return (
+            <>
+              <IssueSearchBar
+                value={historyFilter}
+                onChange={setHistoryFilter}
+                placeholder="Search safety checks by text, date, or time..."
+                totalCount={safetyEvents.length}
+                filteredCount={visible.length}
+              />
+              {visible.length === 0 ? (
+                <p className="text-xs text-slate-400">No safety checks match your current search or date/time filter.</p>
+              ) : (
+                <div className="space-y-2">
+                  {visible.map((ev) => (
+                    <div key={ev.id} className="rounded-lg border border-white/10 bg-black/30 p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-white">{ev.title}</span>
+                        <span className="text-slate-400">{new Date(ev.occurred_at).toLocaleString()}</span>
+                      </div>
+                      <p className="mt-1 text-slate-300">{ev.description}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          )
+        })()}
       </section>
 
       {selected &&

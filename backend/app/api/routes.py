@@ -256,13 +256,64 @@ async def ask_ai(body: AskIn, user: User = Depends(current_user), db: Session = 
     return {"answer": response, "score": score}
 @router.post("/ai/live-briefing")
 async def live_briefing(user: User = Depends(current_user), db: Session = Depends(get_db)):
-    score, devices, _ = compute_account_score(db, user.id)
+    from app.models import AccessGrant, GuardSettings, IntrusionIncident
+    score, devices, unreviewed_count = compute_account_score(db, user.id)
     events = list(db.scalars(select(SecurityEvent).where(SecurityEvent.user_id == user.id).order_by(SecurityEvent.occurred_at.desc()).limit(5)).all())
     states = list(db.scalars(select(BrowserDeviceState).join(Device, Device.id == BrowserDeviceState.device_id).where(BrowserDeviceState.user_id == user.id, Device.user_id == user.id).order_by(BrowserDeviceState.updated_at.desc()).limit(1)).all())
-    browser_context = "No connected browser session." if not states else f"Browser is {'online' if states[0].online else 'offline'}, battery {states[0].battery_percent if states[0].battery_percent is not None else 'unavailable'}%, network {states[0].network_type}."
+    guard = db.scalar(select(GuardSettings).where(GuardSettings.user_id == user.id))
+    active_grant_count = len(db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id, AccessGrant.active == True)).all())  # noqa: E712
+    incident_count = len(db.scalars(select(IntrusionIncident).where(IntrusionIncident.user_id == user.id)).all())
+    contacts_count = len(db.scalars(select(TrustedContact).where(TrustedContact.user_id == user.id)).all())
+
+    browser_context = (
+        "No connected browser session."
+        if not states
+        else f"Browser is {'online' if states[0].online else 'offline'}, battery {states[0].battery_percent if states[0].battery_percent is not None else 'unavailable'}%, network {states[0].network_type}."
+    )
+    guard_context = (
+        f"Device Guard is {'ARMED' if guard and guard.enabled else 'DISARMED'} ({active_grant_count} active authorised person(s))."
+    )
+    anchor_context = (
+        f"Safe Anchor '{guard.anchor_label or 'Safe Anchor'}' set ({guard.move_range_meters or 200}m range)."
+        if guard and guard.anchor_lat and guard.anchor_lon
+        else "No GPS Safe Anchor configured."
+    )
     event_context = "; ".join(f"{event.severity}: {event.title}" for event in events) or "No recorded security events."
-    question = f"Give a concise live security briefing using only this account data. Devices: {len(devices)}. {browser_context} Recent events: {event_context}. State what is known, what is unknown, and the single best next action."
-    return {"answer": await AIService().ask(question, score), "score": score, "generated_at": datetime.now(timezone.utc)}
+
+    gaps: list[str] = []
+    if not states:
+        gaps.append("Browser telemetry is not connected yet (connect this browser in Live Protection).")
+    elif states[0].battery_percent is None:
+        gaps.append("Battery percentage is not exposed by this browser.")
+    if not (guard and guard.anchor_lat and guard.anchor_lon):
+        gaps.append("Safe Anchor GPS boundary is not set (set one in Device Guard or Evidence & Map).")
+    if contacts_count == 0:
+        gaps.append("No trusted recovery contacts configured yet.")
+
+    if unreviewed_count > 0:
+        next_action = f"Open Threats and review your {unreviewed_count} unreviewed alert(s) to investigate activity and restore your security score."
+    elif not (guard and guard.enabled):
+        next_action = "Open Device Guard, set an Owner PIN, and arm Device Guard so unauthorised unlock attempts capture photo/video proof."
+    elif not (guard and guard.anchor_lat and guard.anchor_lon):
+        next_action = "Open Evidence & Map and click 'Set Current GPS as Safe Anchor' to lock movement boundaries."
+    elif contacts_count == 0:
+        next_action = "Add at least one trusted contact in the Contacts tab for emergency check-ins."
+    else:
+        next_action = "Your workspace safeguards are active and up to date — keep monitoring live telemetry and review Evidence & Map after any lock event."
+
+    snapshot = {
+        "device_count": len(devices),
+        "browser_context": browser_context,
+        "guard_context": guard_context,
+        "anchor_context": anchor_context,
+        "unreviewed_count": unreviewed_count,
+        "incident_count": incident_count,
+        "contacts_count": contacts_count,
+        "event_context": event_context,
+        "gaps": gaps,
+        "next_action": next_action,
+    }
+    return {"answer": await AIService().live_briefing(snapshot, score), "score": score, "generated_at": datetime.now(timezone.utc)}
 @router.websocket("/ws")
 async def websocket_feed(ws: WebSocket, token: str = Query(...)):
     user_id = await run_in_threadpool(websocket_user_id, token)

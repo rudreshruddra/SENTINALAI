@@ -1,14 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AxiosError } from 'axios'
-import { AlertCircle, Battery, BrainCircuit, CircleDot, LocateFixed, MapPinned, Radio, ShieldCheck, Wifi } from 'lucide-react'
+import { AlertCircle, Battery, BrainCircuit, CircleDot, LocateFixed, MapPinned, Radio, ShieldCheck, Trash2, Wifi } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type React from 'react'
+import { Link } from 'react-router-dom'
 import { useRealtime } from '../hooks/useRealtime'
 import { api } from '../lib/api'
 
 type LiveState = { online: boolean; battery_percent: number | null; network_type: string; updated_at: string }
 type LocationCheck = { zones_checked: number; outside_zones: string[] }
 type Briefing = { answer: string; score: number; generated_at: string }
+type GeofenceItem = { id: number; name: string; latitude: string; longitude: string; radius_meters: number; enabled: boolean }
+type GrantItem = { id: number; name: string; active: boolean }
 type NavigatorExtras = Navigator & { connection?: { effectiveType?: string }; getBattery?: () => Promise<{ level: number }> }
 type LocationPermissionState = 'unsupported' | 'prompt' | 'granted' | 'denied' | 'checking'
 
@@ -207,6 +210,25 @@ export function LiveProtection() {
     setLocationOn(active => !active)
   }
 
+  const geofences = useQuery({
+    queryKey: ['geofences'],
+    queryFn: async () => (await api.get<GeofenceItem[]>('/geofences')).data,
+  })
+
+  const grants = useQuery({
+    queryKey: ['guard-grants'],
+    queryFn: async () => (await api.get<GrantItem[]>('/guard/grants')).data,
+  })
+
+  const deleteZone = useMutation({
+    mutationFn: (id: number) => api.delete(`/geofences/${id}`),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['geofences'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+      void client.invalidateQueries({ queryKey: ['live-context'] })
+    },
+  })
+
   const saveZone = useMutation({
     mutationFn: () => {
       if (!position) throw new Error('No current location available')
@@ -220,6 +242,8 @@ export function LiveProtection() {
     },
     onSuccess: () => {
       setZoneName('')
+      void client.invalidateQueries({ queryKey: ['geofences'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
       void client.invalidateQueries({ queryKey: ['live-context'] })
     },
   })
@@ -263,7 +287,7 @@ export function LiveProtection() {
         </div>
         {briefing.data && <div className="mt-5 rounded-md border border-cyan/30 bg-cyan/5 p-4">
           <p className="text-xs font-semibold text-cyan">AI BRIEFING - SCORE {briefing.data.score}</p>
-          <p className="mt-2 text-sm leading-7 text-slate-200">{briefing.data.answer}</p>
+          <p className="mt-2 whitespace-pre-line text-sm leading-7 text-slate-200">{briefing.data.answer}</p>
           <p className="mt-3 text-xs text-slate-500">Generated {new Date(briefing.data.generated_at).toLocaleTimeString()} from your current workspace records.</p>
         </div>}
       </section>
@@ -283,11 +307,50 @@ export function LiveProtection() {
           <p className="text-sm text-lime">{position ? 'Location monitoring is active.' : 'Waiting for a GPS fix...'}</p>
           {position && <p className="mt-2 text-xs text-slate-400">Signal accuracy: approximately {Math.round(position.coords.accuracy)} metres. {locationCheck?.outside_zones.length ? `Outside: ${locationCheck.outside_zones.join(', ')}.` : locationCheck?.zones_checked ? 'Inside your enabled boundaries.' : 'No boundaries saved yet.'}</p>}
           {position && <div className="mt-4 flex flex-wrap gap-2">
-            <input className="max-w-xs" value={zoneName} onChange={event => setZoneName(event.target.value)} placeholder="Name this location" />
+            <select
+              aria-label="Assign active person"
+              value={(grants.data || []).some((g) => g.active && g.name === zoneName) ? zoneName : ''}
+              onChange={(event) => { if (event.target.value) setZoneName(event.target.value) }}
+              className="max-w-[180px]"
+            >
+              <option value="">Select active person...</option>
+              {(grants.data || []).filter((g) => g.active).map((g) => (
+                <option key={g.id} value={g.name}>{g.name}</option>
+              ))}
+            </select>
+            <input className="max-w-xs" value={zoneName} onChange={event => setZoneName(event.target.value)} placeholder="Name this location or person" />
             <input className="w-32" type="number" min="50" value={zoneRadius} onChange={event => setZoneRadius(Number(event.target.value))} />
             <button disabled={!zoneName.trim() || saveZone.isPending} onClick={() => saveZone.mutate()} className="flex items-center gap-1 rounded-md border border-cyan/50 px-3 py-2 text-sm text-cyan disabled:opacity-50"><LocateFixed size={16} /> Save current boundary</button>
           </div>}
         </div>}
+        <div className="mt-5 border-t border-white/10 pt-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">Saved location boundaries ({geofences.data?.length ?? 0})</h3>
+            <Link to="/app/guard" className="text-xs font-semibold text-cyan hover:underline">+ Add / Manage Person</Link>
+          </div>
+          {geofences.data?.length ? (
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {geofences.data.map((z) => (
+                <div key={z.id} className="flex items-center justify-between gap-2 rounded-lg bg-white/[.04] px-3 py-2.5 text-xs">
+                  <div>
+                    <p className="font-semibold text-white">{z.name}</p>
+                    <p className="text-slate-400">{Number(z.latitude).toFixed(4)}, {Number(z.longitude).toFixed(4)} · {z.radius_meters}m</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={deleteZone.isPending}
+                    onClick={() => deleteZone.mutate(z.id)}
+                    className="inline-flex items-center gap-1 rounded border border-coral/40 bg-coral/10 px-2.5 py-1 text-coral hover:bg-coral/20 disabled:opacity-50"
+                  >
+                    <Trash2 size={13} /> Delete
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="mt-2 text-xs text-slate-400">No saved boundaries yet. Revoked people are automatically removed from here.</p>
+          )}
+        </div>
       </section>
     </>}
   </div>

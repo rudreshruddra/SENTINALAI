@@ -1,15 +1,119 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowRight, BellRing, CheckCheck, CheckCircle2, CircleAlert, Radio, ShieldAlert } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import {
+  ArrowRight,
+  BellRing,
+  CheckCheck,
+  CheckCircle2,
+  CircleAlert,
+  HeartPulse,
+  MapPin,
+  Radio,
+  ShieldAlert,
+  UserCheck,
+  Wifi,
+} from 'lucide-react'
+import { useCallback, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { useRealtime } from '../hooks/useRealtime'
 import { api } from '../lib/api'
 
 type Alert = { id: number; title: string; description: string; severity: string; occurred_at: string; acknowledged: boolean }
 
+type PhaseKey = 'access_face' | 'intruder' | 'location' | 'safety' | 'device'
+
+const PHASES: {
+  key: PhaseKey
+  label: string
+  subtitle: string
+  route: string
+  routeLabel: string
+  icon: typeof ShieldAlert
+}[] = [
+  {
+    key: 'intruder',
+    label: 'Intruder & PIN Alerts',
+    subtitle: 'Wrong PIN attempts, intruder photo/video captures, siren alarms, and duress traps.',
+    route: '/app/evidence',
+    routeLabel: 'Open Evidence & Map',
+    icon: ShieldAlert,
+  },
+  {
+    key: 'access_face',
+    label: 'Access Grant & Face Security',
+    subtitle: 'Duplicate/Admin face rejections, face mismatches, access grants, revocations, and Guard state.',
+    route: '/app/guard',
+    routeLabel: 'Open Device Guard',
+    icon: UserCheck,
+  },
+  {
+    key: 'location',
+    label: 'Location & Boundary Alerts',
+    subtitle: 'Movement outside allowed range, safe anchor locks, and geofence boundary exits.',
+    route: '/app/evidence',
+    routeLabel: 'View Live Map',
+    icon: MapPin,
+  },
+  {
+    key: 'safety',
+    label: 'Safety & Security Checks',
+    subtitle: 'Manual safety check-ins and live workspace security verification checks.',
+    route: '/app/safety',
+    routeLabel: 'Open Safety Center',
+    icon: HeartPulse,
+  },
+  {
+    key: 'device',
+    label: 'Device & Browser Telemetry',
+    subtitle: 'Connected browser presence, online/offline state changes, and general account events.',
+    route: '/app/live',
+    routeLabel: 'Open Live Protection',
+    icon: Wifi,
+  },
+]
+
+function classifyPhase(alert: Alert): PhaseKey {
+  const text = `${alert.title} ${alert.description}`.toLowerCase()
+  if (
+    text.includes('face') ||
+    text.includes('access grant') ||
+    text.includes('device access') ||
+    text.includes('map access') ||
+    text.includes('authorised person') ||
+    text.includes('device guard')
+  ) {
+    return 'access_face'
+  }
+  if (
+    text.includes('intruder') ||
+    text.includes('unauthorised unlock') ||
+    text.includes('wrong pin') ||
+    text.includes('duress') ||
+    text.includes('alarm')
+  ) {
+    return 'intruder'
+  }
+  if (
+    text.includes('boundary') ||
+    text.includes('location') ||
+    text.includes('moved outside') ||
+    text.includes('geofence') ||
+    text.includes('anchor')
+  ) {
+    return 'location'
+  }
+  if (text.includes('safety check') || text.includes('security check')) {
+    return 'safety'
+  }
+  return 'device'
+}
+
 export function Threats() {
   const client = useQueryClient()
-  const [filter, setFilter] = useState<'all' | 'unreviewed' | 'urgent'>('all')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unreviewed' | 'urgent'>('all')
+  const [phaseFilter, setPhaseFilter] = useState<'all' | PhaseKey>('all')
+  const [searchFilter, setSearchFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
+
   const alerts = useQuery({
     queryKey: ['alerts'],
     queryFn: async () => (await api.get<Alert[]>('/alerts')).data,
@@ -53,22 +157,45 @@ export function Threats() {
     if (typeof Notification !== 'undefined') setPermission(await Notification.requestPermission())
   }
 
-  const all = alerts.data ?? []
-  const unreviewedCount = all.filter((a) => !a.acknowledged).length
-  const filtered = all.filter((a) => {
-    if (filter === 'unreviewed') return !a.acknowledged
-    if (filter === 'urgent') return a.severity === 'high' || a.severity === 'critical' || a.severity === 'medium'
-    return true
-  })
+  const all = useMemo(() => alerts.data ?? [], [alerts.data])
+  const unreviewedCount = useMemo(() => all.filter((a) => !a.acknowledged).length, [all])
+
+  const filtered = useMemo(() => {
+    return all.filter((a) => {
+      if (statusFilter === 'unreviewed' && a.acknowledged) return false
+      if (statusFilter === 'urgent' && !['high', 'critical', 'medium'].includes(a.severity)) return false
+      const phase = classifyPhase(a)
+      if (phaseFilter !== 'all' && phase !== phaseFilter) return false
+      return matchesIssueFilter(a.occurred_at, [a.title, a.description, a.severity, phase], searchFilter)
+    })
+  }, [all, statusFilter, phaseFilter, searchFilter])
+
+  const phaseCounts = useMemo(() => {
+    const counts: Record<PhaseKey, number> = { intruder: 0, access_face: 0, location: 0, safety: 0, device: 0 }
+    all.forEach((a) => {
+      counts[classifyPhase(a)] += 1
+    })
+    return counts
+  }, [all])
+
+  const grouped = useMemo(() => {
+    const map: Record<PhaseKey, Alert[]> = { intruder: [], access_face: [], location: [], safety: [], device: [] }
+    filtered.forEach((a) => {
+      map[classifyPhase(a)].push(a)
+    })
+    return map
+  }, [filtered])
+
+  const visiblePhases = phaseFilter === 'all' ? PHASES.filter((p) => grouped[p.key].length > 0) : PHASES.filter((p) => p.key === phaseFilter)
 
   return (
-    <div className="mx-auto max-w-4xl">
+    <div className="mx-auto max-w-5xl space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-sm font-semibold text-cyan">SECURITY INBOX</p>
-          <h1 className="mt-1 text-3xl font-semibold">Threat detection</h1>
+          <h1 className="mt-1 text-3xl font-semibold">Threat detection by phase</h1>
           <p className="mt-2 text-slate-400">
-            Live intruder captures, movement-range locks, boundary alerts, and safety checks in real time.
+            Every issue is separated into its own security phase with date, time, and keyword search.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -103,96 +230,153 @@ export function Threats() {
         </div>
       </div>
 
-      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs text-slate-400">
-          <Radio size={14} className={connected ? 'text-lime' : 'text-coral'} />
-          {connected ? 'Live connection active' : 'Reconnecting to live security feed...'}
+      {/* Date, Time & Keyword Search Bar */}
+      <IssueSearchBar
+        value={searchFilter}
+        onChange={setSearchFilter}
+        placeholder="Search alert title, person (e.g. mahi), severity, date, or time..."
+        totalCount={all.length}
+        filteredCount={filtered.length}
+      />
+
+      {/* Status + Phase Filter Tabs */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-400">
+            <Radio size={14} className={connected ? 'text-lime' : 'text-coral'} />
+            {connected ? 'Live connection active' : 'Reconnecting to live security feed...'}
+          </div>
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {([
+              ['all', `All (${all.length})`],
+              ['unreviewed', `Unreviewed (${unreviewedCount})`],
+              ['urgent', 'Alerts & Intrusions'],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setStatusFilter(key)}
+                className={`rounded-md px-3 py-1.5 font-medium ${
+                  statusFilter === key ? 'bg-cyan text-ink' : 'border border-white/15 text-slate-300 hover:bg-white/5'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="flex gap-1.5 text-xs">
-          {([
-            ['all', `All (${all.length})`],
-            ['unreviewed', `Unreviewed (${unreviewedCount})`],
-            ['urgent', 'Alerts & Intrusions'],
-          ] as const).map(([key, label]) => (
+
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setPhaseFilter('all')}
+            className={`rounded-md px-3 py-1.5 font-medium ${
+              phaseFilter === 'all' ? 'bg-lime text-ink' : 'border border-white/15 text-slate-300 hover:bg-white/5'
+            }`}
+          >
+            All Phases ({all.length})
+          </button>
+          {PHASES.map((phase) => (
             <button
-              key={key}
+              key={phase.key}
               type="button"
-              onClick={() => setFilter(key)}
+              onClick={() => setPhaseFilter(phase.key)}
               className={`rounded-md px-3 py-1.5 font-medium ${
-                filter === key ? 'bg-cyan text-ink' : 'border border-white/15 text-slate-300 hover:bg-white/5'
+                phaseFilter === phase.key ? 'bg-lime text-ink' : 'border border-white/15 text-slate-300 hover:bg-white/5'
               }`}
             >
-              {label}
+              {phase.label} ({phaseCounts[phase.key]})
             </button>
           ))}
         </div>
       </div>
 
-      <div className="mt-5 space-y-3">
-        {filtered.length ? (
-          filtered.map((alert) => {
-            const isHigh = alert.severity === 'critical' || alert.severity === 'high'
-            const isMed = alert.severity === 'medium'
+      {/* Separate Phase Sections */}
+      {visiblePhases.length === 0 ? (
+        <div className="glass rounded-lg p-7 text-sm text-slate-400">
+          No security issues match your current phase, date, time, or search filters.
+        </div>
+      ) : (
+        <div className="space-y-5">
+          {visiblePhases.map((phase) => {
+            const Icon = phase.icon
+            const items = grouped[phase.key]
             return (
-              <article
-                key={alert.id}
-                className={`glass flex flex-wrap items-start gap-4 rounded-lg p-5 ${alert.acknowledged ? 'opacity-60' : ''}`}
-              >
-                <span
-                  className={`mt-1 rounded-full p-2 ${
-                    isHigh || isMed ? 'bg-coral/15 text-coral' : 'bg-lime/15 text-lime'
-                  }`}
-                >
-                  {isHigh || isMed ? <CircleAlert size={19} /> : <ShieldAlert size={19} />}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-semibold">{alert.title}</h2>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-xs uppercase ${
-                        isHigh ? 'bg-coral/20 text-coral font-semibold' : 'bg-white/10 text-slate-300'
-                      }`}
-                    >
-                      {alert.severity}
-                    </span>
+              <section key={phase.key} className="glass rounded-xl p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                  <div className="flex items-center gap-2.5">
+                    <Icon className="h-5 w-5 text-cyan" />
+                    <div>
+                      <h2 className="text-base font-semibold text-white">
+                        {phase.label} <span className="ml-1 text-xs font-normal text-slate-400">({items.length})</span>
+                      </h2>
+                      <p className="text-xs text-slate-400">{phase.subtitle}</p>
+                    </div>
                   </div>
-                  <p className="mt-1 text-sm leading-6 text-slate-400">{alert.description}</p>
-                  <div className="mt-2 flex flex-wrap items-center gap-4 text-xs text-slate-500">
-                    <span>{new Date(alert.occurred_at).toLocaleString()}</span>
-                    {(alert.title.toLowerCase().includes('intruder') || alert.title.toLowerCase().includes('locked')) && (
-                      <Link to="/app/guard" className="inline-flex items-center gap-1 font-semibold text-cyan hover:underline">
-                        Open Device Guard <ArrowRight size={12} />
-                      </Link>
-                    )}
-                    {alert.title.toLowerCase().includes('boundary') && (
-                      <Link to="/app/live" className="inline-flex items-center gap-1 font-semibold text-cyan hover:underline">
-                        Open Live boundaries <ArrowRight size={12} />
-                      </Link>
-                    )}
-                  </div>
+                  <Link to={phase.route} className="inline-flex items-center gap-1 text-xs font-semibold text-cyan hover:underline">
+                    {phase.routeLabel} <ArrowRight size={13} />
+                  </Link>
                 </div>
-                {alert.acknowledged ? (
-                  <span className="flex items-center gap-1 text-sm text-lime">
-                    <CheckCircle2 size={16} /> Reviewed
-                  </span>
+
+                {items.length === 0 ? (
+                  <p className="text-xs text-slate-400">No events recorded in this phase for the selected filter.</p>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => acknowledge.mutate(alert.id)}
-                    className="rounded-md border border-cyan/50 px-3 py-2 text-sm text-cyan hover:bg-cyan/10"
-                  >
-                    Mark reviewed
-                  </button>
+                  <div className="space-y-2.5">
+                    {items.map((alert) => {
+                      const isHigh = alert.severity === 'critical' || alert.severity === 'high'
+                      const isMed = alert.severity === 'medium'
+                      return (
+                        <article
+                          key={alert.id}
+                          className={`flex flex-wrap items-start gap-4 rounded-lg border border-white/10 bg-black/30 p-4 ${alert.acknowledged ? 'opacity-60' : ''}`}
+                        >
+                          <div
+                            className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                              isHigh ? 'bg-coral/15 text-coral' : isMed ? 'bg-cyan/15 text-cyan' : 'bg-lime/15 text-lime'
+                            }`}
+                          >
+                            {isHigh ? <CircleAlert size={18} /> : <ShieldAlert size={18} />}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="font-semibold text-white">{alert.title}</h3>
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  isHigh ? 'bg-coral/20 text-coral' : isMed ? 'bg-cyan/20 text-cyan' : 'bg-white/10 text-slate-300'
+                                }`}
+                              >
+                                {alert.severity}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-sm text-slate-300">{alert.description}</p>
+                            <p className="mt-1.5 text-xs text-slate-500">{new Date(alert.occurred_at).toLocaleString()}</p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            {alert.acknowledged ? (
+                              <span className="inline-flex items-center gap-1 rounded-md border border-lime/30 bg-lime/10 px-2.5 py-1.5 text-xs font-medium text-lime">
+                                <CheckCircle2 size={14} /> Reviewed
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={acknowledge.isPending}
+                                onClick={() => acknowledge.mutate(alert.id)}
+                                className="rounded-md border border-cyan/40 px-3 py-1.5 text-xs font-semibold text-cyan hover:bg-cyan/10"
+                              >
+                                Mark reviewed
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
                 )}
-              </article>
+              </section>
             )
-          })
-        ) : (
-          <div className="glass rounded-lg p-6 text-center text-sm text-slate-400">
-            No alerts match this filter.
-          </div>
-        )}
-      </div>
+          })}
+        </div>
+      )}
     </div>
   )
 }

@@ -1,25 +1,29 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Bell,
+  Clock,
   HeartPulse,
   LayoutDashboard,
   Lock,
   LogOut,
+  MapPin,
   MessageSquareText,
   Radio,
   Settings,
   Shield,
   ShieldAlert,
   ShieldCheck,
+  UserPlus,
   Users,
 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useRealtime } from '../hooks/useRealtime'
 import { notifyDevice, startAlarm } from '../lib/alarm'
-import { api, clearSession, getStoredUser } from '../lib/api'
+import { API_ORIGIN, api, clearSession, getStoredUser } from '../lib/api'
 import { GuardLockOverlay } from './GuardLockOverlay'
 import { Logo } from './Logo'
+import { QuickHandoffModal, type HandoffSession } from './QuickHandoffModal'
 
 type Me = {
   id: number
@@ -43,6 +47,7 @@ type GuardSummary = {
 const userNav = [
   [LayoutDashboard, 'Overview', '/app'],
   [ShieldCheck, 'Guard', '/app/guard'],
+  [MapPin, 'Evidence & Map', '/app/evidence'],
   [Radio, 'Live', '/app/live'],
   [HeartPulse, 'Safety', '/app/safety'],
   [ShieldAlert, 'Threats', '/app/threats'],
@@ -64,6 +69,16 @@ export function AppShell() {
   const [locked, setLocked] = useState(false)
   const [lockReason, setLockReason] = useState('')
   const [unlockNotice, setUnlockNotice] = useState('')
+  const [handoffOpen, setHandoffOpen] = useState(false)
+  const [handoffSession, setHandoffSession] = useState<HandoffSession | null>(() => {
+    try {
+      const raw = sessionStorage.getItem('sentinel_handoff_session')
+      return raw ? (JSON.parse(raw) as HandoffSession) : null
+    } catch {
+      return null
+    }
+  })
+  const [handoffSecondsLeft, setHandoffSecondsLeft] = useState(0)
   const [guestSession, setGuestSession] = useState<{ actor: string; logId: number } | null>(() => {
     const logId = Number(sessionStorage.getItem('sentinel_access_log_id'))
     const actor = sessionStorage.getItem('sentinel_access_actor')
@@ -98,6 +113,25 @@ export function AppShell() {
     queryFn: async () => (await api.get<{ lockdown_on_security_error: boolean }>('/preferences/notifications')).data,
   })
 
+  const apkInfo = useQuery({
+    queryKey: ['apk-info'],
+    queryFn: async () => (await api.get<{ available: boolean; version_ts: number; size_bytes: number; download_url: string }>('/public/apk-info')).data,
+    refetchInterval: 60000,
+  })
+  const [dismissedApkTs, setDismissedApkTs] = useState<number>(() => Number(localStorage.getItem('sentinel_seen_apk_ts') || '0'))
+  const hasNewApk = Boolean(
+    apkInfo.data?.available &&
+      apkInfo.data.version_ts > 0 &&
+      dismissedApkTs > 0 &&
+      apkInfo.data.version_ts > dismissedApkTs,
+  )
+  useEffect(() => {
+    if (apkInfo.data?.available && apkInfo.data.version_ts > 0 && dismissedApkTs === 0) {
+      localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data.version_ts))
+      setDismissedApkTs(apkInfo.data.version_ts)
+    }
+  }, [apkInfo.data, dismissedApkTs])
+
   useEffect(() => {
     if (guard.data?.enabled && guard.data.lock_on_open && !sessionStorage.getItem('sentinel_guard_unlocked')) {
       setLocked(true)
@@ -110,11 +144,56 @@ export function AppShell() {
     return () => window.removeEventListener('sentinel:lock-now', onLockEvent)
   }, [])
 
+  const endQuickHandoff = useCallback(
+    async (reason: string) => {
+      if (!handoffSession) return
+      const gid = handoffSession.grantId
+      sessionStorage.removeItem('sentinel_handoff_session')
+      sessionStorage.removeItem('sentinel_guard_unlocked')
+      sessionStorage.removeItem('sentinel_access_log_id')
+      sessionStorage.removeItem('sentinel_access_actor')
+      setHandoffSession(null)
+      setGuestSession(null)
+      await api.post(`/guard/quick-handoff/${gid}/end`).catch(() => {})
+      void client.invalidateQueries({ queryKey: ['guard'] })
+      void client.invalidateQueries({ queryKey: ['guard-grants'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+      void client.invalidateQueries({ queryKey: ['guard-logs'] })
+      void client.invalidateQueries({ queryKey: ['geofences'] })
+      void client.invalidateQueries({ queryKey: ['alerts'] })
+      if (guard.data?.configured) {
+        setLockReason(reason)
+        setLocked(true)
+      }
+    },
+    [client, guard.data?.configured, handoffSession],
+  )
+
+  useEffect(() => {
+    if (!handoffSession) {
+      setHandoffSecondsLeft(0)
+      return
+    }
+    const tick = () => {
+      const ms = new Date(handoffSession.expiresAt).getTime() - Date.now()
+      if (ms <= 0) {
+        setHandoffSecondsLeft(0)
+        void endQuickHandoff('Quick Hand-Off timer expired — pass and map access auto-revoked. Enter Owner PIN to unlock.')
+        return
+      }
+      setHandoffSecondsLeft(Math.ceil(ms / 1000))
+    }
+    tick()
+    const timer = window.setInterval(tick, 1000)
+    return () => window.clearInterval(timer)
+  }, [endQuickHandoff, handoffSession])
+
   useEffect(() => {
     if (!guestSession) return
     const pageLabels: Record<string, string> = {
       '/app': 'Overview Dashboard',
       '/app/guard': 'Device Guard',
+      '/app/evidence': 'Evidence & Map',
       '/app/live': 'Live Protection',
       '/app/safety': 'Safety Center',
       '/app/threats': 'Threat Inbox',
@@ -128,7 +207,8 @@ export function AppShell() {
   }, [guestSession, location.pathname])
 
   useEffect(() => {
-    if (!guard.data?.enabled || !guard.data.lock_on_move || !guestSession || locked) return
+    const activeMoveGuard = (guard.data?.enabled && guard.data.lock_on_move) || Boolean(handoffSession)
+    if (!activeMoveGuard || !guestSession || locked) return
     if (!('geolocation' in navigator)) return
     const watch = navigator.geolocation.watchPosition(
       (pos) => {
@@ -141,6 +221,11 @@ export function AppShell() {
           })
           .then(({ data }) => {
             if (data.locked) {
+              if (handoffSession) {
+                void api.post(`/guard/quick-handoff/${handoffSession.grantId}/end`).catch(() => {})
+                sessionStorage.removeItem('sentinel_handoff_session')
+                setHandoffSession(null)
+              }
               sessionStorage.removeItem('sentinel_guard_unlocked')
               sessionStorage.removeItem('sentinel_access_log_id')
               sessionStorage.removeItem('sentinel_access_actor')
@@ -157,7 +242,86 @@ export function AppShell() {
       { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 },
     )
     return () => navigator.geolocation.clearWatch(watch)
-  }, [guard.data?.enabled, guard.data?.lock_on_move, guestSession, locked])
+  }, [guard.data?.enabled, guard.data?.lock_on_move, guestSession, handoffSession, locked])
+
+  // Continuous guest face verification: if face cannot be read properly during guest access, lock mobile immediately
+  useEffect(() => {
+    if (!guestSession || locked) return
+    let cancelled = false
+    const verifyGuestFace = async () => {
+      if (cancelled || !navigator.mediaDevices?.getUserMedia) return
+      let stream: MediaStream | null = null
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 480 } },
+          audio: false,
+        })
+        const video = document.createElement('video')
+        video.srcObject = stream
+        video.muted = true
+        video.playsInline = true
+        await video.play()
+        await new Promise((r) => setTimeout(r, 300))
+        if (!video.videoWidth || !video.videoHeight) throw new Error('Camera feed unreadable')
+        const canvas = document.createElement('canvas')
+        canvas.width = video.videoWidth
+        canvas.height = video.videoHeight
+        canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8))
+        if (!blob || blob.size === 0) throw new Error('Empty camera frame')
+        const fd = new FormData()
+        fd.append('file', new File([blob], 'guest-check.jpg', { type: 'image/jpeg' }))
+        const { data } = await api.post<{ face_verified?: boolean; unreadable?: boolean; mismatch?: boolean; reason?: string }>(
+          `/guard/logs/${guestSession.logId}/face`,
+          fd,
+        )
+        if (!cancelled && (!data.face_verified || data.unreadable || data.mismatch)) {
+          if (handoffSession) {
+            void api.post(`/guard/quick-handoff/${handoffSession.grantId}/end`).catch(() => {})
+            sessionStorage.removeItem('sentinel_handoff_session')
+            setHandoffSession(null)
+          }
+          sessionStorage.removeItem('sentinel_guard_unlocked')
+          sessionStorage.removeItem('sentinel_access_log_id')
+          sessionStorage.removeItem('sentinel_access_actor')
+          setGuestSession(null)
+          const msg = `FACE NOT READ PROPERLY: ${data.reason || 'Guest face unclear or mismatched.'} Mobile locked immediately.`
+          setLockReason(msg)
+          setLocked(true)
+          startAlarm()
+          void notifyDevice('SentinelAI Immediate Face Lock', msg)
+          void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+          void client.invalidateQueries({ queryKey: ['guard-logs'] })
+        }
+      } catch {
+        if (!cancelled) {
+          if (handoffSession) {
+            void api.post(`/guard/quick-handoff/${handoffSession.grantId}/end`).catch(() => {})
+            sessionStorage.removeItem('sentinel_handoff_session')
+            setHandoffSession(null)
+          }
+          sessionStorage.removeItem('sentinel_guard_unlocked')
+          sessionStorage.removeItem('sentinel_access_log_id')
+          sessionStorage.removeItem('sentinel_access_actor')
+          setGuestSession(null)
+          const msg = 'FACE NOT READ PROPERLY: Camera blocked or unavailable during guest session. Mobile locked immediately.'
+          setLockReason(msg)
+          setLocked(true)
+          startAlarm()
+          void notifyDevice('SentinelAI Immediate Face Lock', msg)
+        }
+      } finally {
+        stream?.getTracks().forEach((t) => t.stop())
+      }
+    }
+    const timer = window.setInterval(() => {
+      void verifyGuestFace()
+    }, 45000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [client, guestSession, handoffSession, locked])
 
   const onRealtime = useCallback(
     (payload: { type: string; title?: string; description?: string; severity?: string }) => {
@@ -200,9 +364,40 @@ export function AppShell() {
 
   return (
     <div className="min-h-screen bg-ink">
+      <QuickHandoffModal
+        open={handoffOpen}
+        onClose={() => setHandoffOpen(false)}
+        onFaceFailedLock={(reason) => {
+          sessionStorage.removeItem('sentinel_guard_unlocked')
+          setLockReason(reason)
+          setLocked(true)
+          startAlarm()
+          void notifyDevice('SentinelAI Guest Face Lock', reason)
+          void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+          void client.invalidateQueries({ queryKey: ['guard-logs'] })
+          void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+        }}
+        onStarted={(session) => {
+          sessionStorage.setItem('sentinel_handoff_session', JSON.stringify(session))
+          sessionStorage.setItem('sentinel_access_log_id', String(session.logId))
+          sessionStorage.setItem('sentinel_access_actor', session.actor)
+          setHandoffSession(session)
+          setGuestSession({ actor: session.actor, logId: session.logId })
+          void client.invalidateQueries({ queryKey: ['guard'] })
+          void client.invalidateQueries({ queryKey: ['guard-grants'] })
+          void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+          void client.invalidateQueries({ queryKey: ['guard-logs'] })
+          void client.invalidateQueries({ queryKey: ['alerts'] })
+          if (['/app/guard', '/app/evidence', '/app/settings', '/admin'].some((p) => location.pathname.startsWith(p))) {
+            navigate('/app')
+          }
+        }}
+      />
+
       <GuardLockOverlay
         open={locked}
         lockReason={lockReason}
+        onUnlockAndHandoff={() => setHandoffOpen(true)}
         onUnlocked={({ actor, result, logId, previousFailures }) => {
           sessionStorage.setItem('sentinel_guard_unlocked', '1')
           setLocked(false)
@@ -250,6 +445,17 @@ export function AppShell() {
               <Shield size={14} />
               <span className="hidden sm:inline">{inAdmin ? 'User Workspace' : 'Admin Console'}</span>
             </Link>
+          )}
+          {!handoffSession && (
+            <button
+              type="button"
+              onClick={() => setHandoffOpen(true)}
+              title="1-Tap Quick Hand-Off (Instant Guest Pass)"
+              className="flex items-center gap-1.5 rounded-md border border-lime/40 bg-lime/10 px-2.5 py-1.5 text-xs font-semibold text-lime hover:bg-lime/20"
+            >
+              <UserPlus size={14} />
+              <span className="hidden sm:inline">Quick Hand-Off</span>
+            </button>
           )}
           {guard.data?.configured && (
             <button
@@ -332,7 +538,69 @@ export function AppShell() {
         </aside>
 
         <main className="min-w-0 flex-1 p-4 pb-28 sm:p-6 sm:pb-28 lg:p-8 lg:pb-8">
-          {guestSession && (
+          {hasNewApk && apkInfo.data && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-lime/40 bg-lime/10 px-4 py-2.5 text-xs text-lime">
+              <span>
+                <strong>New SentinelAI Android update ready</strong> ({(apkInfo.data.size_bytes / 1_000_000).toFixed(1)} MB) — tap to download &amp; install wirelessly.
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={`${API_ORIGIN}${apkInfo.data.download_url}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={() => {
+                    localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data!.version_ts))
+                    setDismissedApkTs(apkInfo.data!.version_ts)
+                  }}
+                  className="rounded bg-lime px-3 py-1 font-bold text-ink hover:opacity-90"
+                >
+                  Update App Now
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    localStorage.setItem('sentinel_seen_apk_ts', String(apkInfo.data!.version_ts))
+                    setDismissedApkTs(apkInfo.data!.version_ts)
+                  }}
+                  className="text-slate-300 hover:text-white"
+                >
+                  Later
+                </button>
+              </div>
+            </div>
+          )}
+          {guard.data && !guard.data.configured && !location.pathname.startsWith('/app/guard') && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-cyan/40 bg-cyan/10 px-4 py-3 text-xs text-cyan">
+              <span>
+                <strong>1-Step Auto-Setup:</strong> Set your Owner PIN once to auto-activate Lock-on-Open, Intruder Photo/Video, Alarm, Walk-Away GPS &amp; Quick Hand-Off.
+              </span>
+              <Link to="/app/guard" className="rounded bg-cyan px-3 py-1.5 font-semibold text-ink hover:opacity-90">
+                Set Owner PIN
+              </Link>
+            </div>
+          )}
+          {handoffSession ? (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-lime/45 bg-lime/10 px-4 py-3 text-xs text-lime">
+              <span className="flex items-center gap-2">
+                <Clock size={15} className="shrink-0" />
+                <span>
+                  <strong>QUICK HAND-OFF ACTIVE</strong> · {handoffSession.actor} ·{' '}
+                  <strong>
+                    {String(Math.floor(handoffSecondsLeft / 60)).padStart(2, '0')}:
+                    {String(handoffSecondsLeft % 60).padStart(2, '0')}
+                  </strong>{' '}
+                  left — face captured, GPS boundary locked &amp; owner settings protected.
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void endQuickHandoff('Quick Hand-Off ended by owner — temporary pass & map access revoked.')}
+                className="rounded bg-lime px-3 py-1.5 font-bold text-ink hover:opacity-90"
+              >
+                End &amp; Lock Now
+              </button>
+            </div>
+          ) : guestSession ? (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-cyan/40 bg-cyan/10 px-4 py-2.5 text-xs text-cyan">
               <span>
                 Authorised session active for <strong>{guestSession.actor}</strong> — live face snapshot and screen activity are being saved.
@@ -356,7 +624,7 @@ export function AppShell() {
                 End session &amp; lock
               </button>
             </div>
-          )}
+          ) : null}
           {unlockNotice && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-coral/40 bg-coral/10 px-4 py-3 text-sm text-coral">
               <span>{unlockNotice}</span>
@@ -370,7 +638,26 @@ export function AppShell() {
               </div>
             </div>
           )}
-          <Outlet />
+          {handoffSession && ['/app/guard', '/app/evidence', '/app/settings', '/admin'].some((p) => location.pathname.startsWith(p)) ? (
+            <div className="glass mx-auto mt-10 max-w-lg rounded-2xl p-8 text-center space-y-4">
+              <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-coral/15 text-coral">
+                <Lock size={28} />
+              </div>
+              <h2 className="text-xl font-bold text-white">Owner-Only Protected Area</h2>
+              <p className="text-sm text-slate-400">
+                Device Guard, Evidence &amp; Map, and Settings are locked during <strong>Quick Hand-Off</strong> so temporary users cannot disable protection or delete evidence.
+              </p>
+              <button
+                type="button"
+                onClick={() => void endQuickHandoff('Ended Quick Hand-Off to access owner settings — enter Owner PIN.')}
+                className="rounded-xl bg-cyan px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90"
+              >
+                End Quick Hand-Off &amp; Enter Owner PIN
+              </button>
+            </div>
+          ) : (
+            <Outlet />
+          )}
         </main>
       </div>
 

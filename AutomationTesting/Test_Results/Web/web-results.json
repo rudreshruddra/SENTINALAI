@@ -8,7 +8,7 @@
     "testSteps": "1. Open / 2. Verify SentinelAI heading and Sign in link",
     "expectedResult": "Landing page title and hero heading render",
     "status": "PASS",
-    "durationMs": 1118,
+    "durationMs": 1958,
     "actualResult": "Landing page title and hero heading render",
     "errorMessage": "",
     "screenshot": ""
@@ -22,7 +22,7 @@
     "testSteps": "1. Clear localStorage 2. Navigate to /app 3. Verify URL ends with /login",
     "expectedResult": "Redirected to /login",
     "status": "PASS",
-    "durationMs": 274,
+    "durationMs": 281,
     "actualResult": "Redirected to /login",
     "errorMessage": "",
     "screenshot": ""
@@ -36,7 +36,7 @@
     "testSteps": "1. Open /login 2. Submit invalid credentials 3. Verify error message",
     "expectedResult": "Error banner displayed on /login",
     "status": "PASS",
-    "durationMs": 456,
+    "durationMs": 570,
     "actualResult": "Error banner displayed on /login",
     "errorMessage": "",
     "screenshot": ""
@@ -50,7 +50,7 @@
     "testSteps": "1. Open /forgot-password 2. Verify heading",
     "expectedResult": "Reset your password screen visible",
     "status": "PASS",
-    "durationMs": 86,
+    "durationMs": 104,
     "actualResult": "Reset your password screen visible",
     "errorMessage": "",
     "screenshot": ""
@@ -64,7 +64,7 @@
     "testSteps": "1. Register unique official user 2. Wait for /app 3. Visit guard, contacts, threats, assistant, settings",
     "expectedResult": "All protected workspace screens load without errors",
     "status": "PASS",
-    "durationMs": 23341,
+    "durationMs": 27151,
     "actualResult": "All protected workspace screens load without errors",
     "errorMessage": "",
     "screenshot": ""

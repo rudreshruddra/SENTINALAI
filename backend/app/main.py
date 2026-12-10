@@ -66,6 +66,31 @@ def public_status():
         "active_live_sessions": hub.active_count,
     }
 
+apk_file = BACKEND_DIR.parent / "frontend" / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+
+@app.get("/api/v1/public/apk-info")
+def apk_info():
+    if not apk_file.exists():
+        return {"available": False, "version_ts": 0, "size_bytes": 0, "download_url": "/download/sentinelai.apk"}
+    stat = apk_file.stat()
+    return {
+        "available": True,
+        "version_ts": int(stat.st_mtime),
+        "size_bytes": stat.st_size,
+        "download_url": "/download/sentinelai.apk",
+    }
+
+@app.get("/download/sentinelai.apk")
+def download_apk():
+    if not apk_file.exists():
+        raise HTTPException(404, "Android APK has not been built yet.")
+    return FileResponse(
+        apk_file,
+        media_type="application/vnd.android.package-archive",
+        filename="SentinelAI.apk",
+        headers={"Cache-Control": "no-store"},
+    )
+
 # Serve the built React SPA so the backend works as a single deployed web application.
 dist_dir = Path(settings.frontend_dist)
 if (dist_dir / "assets").exists():

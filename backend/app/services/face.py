@@ -5,6 +5,36 @@ import numpy as np
 from PIL import Image, ImageOps
 
 
+def check_face_readability(image_bytes: bytes) -> tuple[bool, str]:
+    """Verify the captured frame is clear, lit, and textured enough to read a live face (not covered/blank/dark)."""
+    if not image_bytes or len(image_bytes) < 512:
+        return False, "Captured image is empty or corrupted."
+    try:
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
+        w, h = img.size
+        if w < 64 or h < 64:
+            return False, "Camera resolution is too low to read a face."
+        cw, ch = max(32, int(w * 0.55)), max(32, int(h * 0.55))
+        crop = img.crop(((w - cw) // 2, (h - ch) // 2, (w + cw) // 2, (h + ch) // 2)).resize((64, 64), Image.Resampling.BILINEAR)
+        arr = np.asarray(crop, dtype=np.float32) / 255.0
+        gray = np.mean(arr, axis=2)
+        brightness = float(gray.mean())
+        contrast = float(gray.std())
+        edge_x = float(np.abs(np.diff(gray, axis=1)).mean())
+        edge_y = float(np.abs(np.diff(gray, axis=0)).mean())
+        edge_energy = (edge_x + edge_y) / 2.0
+
+        if brightness < 0.08:
+            return False, "Camera frame is too dark or covered."
+        if brightness > 0.96:
+            return False, "Camera frame is overexposed or blank white."
+        if contrast < 0.05 or edge_energy < 0.015:
+            return False, "No clear face features detected (camera obscured or blurred)."
+        return True, ""
+    except Exception:
+        return False, "Could not decode camera frame."
+
+
 def compute_face_signature(image_bytes: bytes) -> str:
     """Compute a shift-tolerant perceptual face signature (16x16 norm gray + 4x4 RGB blocks + 4x4x4 color hist)."""
     sha = hashlib.sha256(image_bytes).hexdigest()

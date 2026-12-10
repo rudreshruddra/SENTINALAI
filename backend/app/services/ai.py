@@ -69,6 +69,36 @@ class AIService:
 
         return self._local_guidance(message, score)
 
+    async def live_briefing(self, snapshot: dict, score: int) -> str:
+        question = (
+            f"Give a concise live security briefing using only this account data. "
+            f"Devices: {snapshot['device_count']}. {snapshot['browser_context']} "
+            f"{snapshot['guard_context']} {snapshot['anchor_context']} "
+            f"Unreviewed alerts: {snapshot['unreviewed_count']}. Intruder evidence records: {snapshot['incident_count']}. "
+            f"Trusted contacts: {snapshot['contacts_count']}. Recent events: {snapshot['event_context']}. "
+            f"State what is known, what is unknown, and the single best next action."
+        )
+        settings = get_settings()
+        if settings.openrouter_api_key:
+            return await self.ask(question, score)
+
+        score_label = "strong" if score >= 80 else "needs attention" if score >= 50 else "needs prompt review"
+        known = [
+            f"Security score: {score}/100 ({score_label}).",
+            f"Devices tracked: {snapshot['device_count']} | {snapshot['browser_context']}",
+            f"{snapshot['guard_context']} | {snapshot['anchor_context']}",
+            f"Alerts & evidence: {snapshot['unreviewed_count']} unreviewed alert(s), {snapshot['incident_count']} intruder evidence record(s), {snapshot['contacts_count']} trusted contact(s).",
+            f"Recent events: {snapshot['event_context']}",
+        ]
+        gaps = snapshot.get("gaps") or ["No critical visibility gaps detected in your current workspace."]
+        return (
+            "WHAT IS KNOWN RIGHT NOW:\n"
+            + "\n".join(f"• {line}" for line in known)
+            + "\n\nWHAT IS MISSING / UNKNOWN:\n"
+            + "\n".join(f"• {gap}" for gap in gaps)
+            + f"\n\nSINGLE BEST NEXT ACTION:\n• {snapshot['next_action']}"
+        )
+
     @staticmethod
     def _local_guidance(message: str, score: int) -> str:
         """Useful, account-scoped guidance when the remote model is unavailable."""

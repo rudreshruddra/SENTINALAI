@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { FaceCapture } from '../components/FaceCapture'
+import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
 
 type GuardConfig = {
@@ -108,6 +109,8 @@ export function DeviceGuard() {
   const [grantFacePreview, setGrantFacePreview] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [preview, setPreview] = useState<{ title: string; kind: 'photo' | 'video'; meta: string; url: string } | null>(null)
+  const [incidentFilter, setIncidentFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
+  const [logFilter, setLogFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
 
   useEffect(() => {
     if (guard.data) {
@@ -248,6 +251,7 @@ export function DeviceGuard() {
       setGrantFacePreview(null)
       setFeedback({ kind: 'ok', text: `Access granted to ${data.name}. Their live face and personal PIN are saved.` })
       void client.invalidateQueries({ queryKey: ['guard-grants'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
       void client.invalidateQueries({ queryKey: ['guard'] })
       void client.invalidateQueries({ queryKey: ['alerts'] })
     },
@@ -279,9 +283,27 @@ export function DeviceGuard() {
   const revokeGrant = useMutation({
     mutationFn: (id: number) => api.delete(`/guard/grants/${id}`),
     onSuccess: () => {
+      setAnchorLabel('')
       void client.invalidateQueries({ queryKey: ['guard-grants'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+      void client.invalidateQueries({ queryKey: ['guard-logs'] })
+      void client.invalidateQueries({ queryKey: ['geofences'] })
+      void client.invalidateQueries({ queryKey: ['live-context'] })
       void client.invalidateQueries({ queryKey: ['guard'] })
     },
+  })
+
+  const deleteAnchor = useMutation({
+    mutationFn: () => api.delete('/guard/anchor'),
+    onSuccess: () => {
+      setAnchorLabel('')
+      setFeedback({ kind: 'ok', text: 'Saved GPS anchor and its mapped boundary were deleted.' })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+      void client.invalidateQueries({ queryKey: ['geofences'] })
+      void client.invalidateQueries({ queryKey: ['live-context'] })
+    },
+    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not delete GPS anchor.') }),
   })
 
   const reviewIncident = useMutation({
@@ -580,11 +602,28 @@ export function DeviceGuard() {
               </div>
               <div className="space-y-2 text-[11px] text-slate-400">
                 <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Assign active person to location"
+                    value={(grants.data || []).some((g) => g.active && g.name === anchorLabel) ? anchorLabel : ''}
+                    onChange={(e) => {
+                      if (e.target.value) setAnchorLabel(e.target.value)
+                    }}
+                    className="max-w-[180px] py-1.5 text-xs"
+                  >
+                    <option value="">Select active person...</option>
+                    {(grants.data || [])
+                      .filter((g) => g.active)
+                      .map((g) => (
+                        <option key={g.id} value={g.name}>
+                          {g.name}
+                        </option>
+                      ))}
+                  </select>
                   <input
-                    placeholder="Location label (e.g. Home, Office)"
+                    placeholder="Or custom location label"
                     value={anchorLabel}
                     onChange={(e) => setAnchorLabel(e.target.value)}
-                    className="max-w-[200px] py-1.5 text-xs"
+                    className="max-w-[190px] py-1.5 text-xs"
                   />
                   <button
                     type="button"
@@ -596,20 +635,30 @@ export function DeviceGuard() {
                   </button>
                 </div>
                 {draft.anchor_lat && draft.anchor_lon ? (
-                  <p className="text-lime">
-                    Saved <strong>{draft.anchor_label || 'Safe Anchor'}</strong>: {Number(draft.anchor_lat).toFixed(5)}, {Number(draft.anchor_lon).toFixed(5)}
-                    {draft.anchor_accuracy ? ` (±${draft.anchor_accuracy}m)` : ''}{' '}
-                    <a
-                      href={`https://maps.google.com/?q=${draft.anchor_lat},${draft.anchor_lon}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-cyan underline"
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2">
+                    <p className="text-lime">
+                      Saved <strong>{draft.anchor_label || 'Safe Anchor'}</strong>: {Number(draft.anchor_lat).toFixed(5)}, {Number(draft.anchor_lon).toFixed(5)}
+                      {draft.anchor_accuracy ? ` (±${draft.anchor_accuracy}m)` : ''}{' '}
+                      <a
+                        href={`https://maps.google.com/?q=${draft.anchor_lat},${draft.anchor_lon}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-cyan underline"
+                      >
+                        View on Map
+                      </a>
+                    </p>
+                    <button
+                      type="button"
+                      disabled={deleteAnchor.isPending}
+                      onClick={() => deleteAnchor.mutate()}
+                      className="rounded border border-coral/40 bg-coral/10 px-2.5 py-1 text-[11px] font-semibold text-coral hover:bg-coral/20 disabled:opacity-50"
                     >
-                      View on Map
-                    </a>
-                  </p>
+                      {deleteAnchor.isPending ? 'Deleting...' : 'Delete Anchor'}
+                    </button>
+                  </div>
                 ) : (
-                  <p>No GPS anchor saved yet — click Track GPS &amp; Save Anchor to lock this device to your current location.</p>
+                  <p>No GPS anchor saved yet — select an active person or label and click Track GPS &amp; Save Anchor.</p>
                 )}
               </div>
             </div>
@@ -774,9 +823,21 @@ export function DeviceGuard() {
           <span className="text-xs text-slate-400">{incidents.data?.length ?? 0} record(s)</span>
         </div>
 
+        <div className="mt-3">
+          <IssueSearchBar
+            value={incidentFilter}
+            onChange={setIncidentFilter}
+            placeholder="Search intruder proof, device, date, or time..."
+            totalCount={incidents.data?.length ?? 0}
+            filteredCount={(incidents.data || []).filter((inc) => matchesIssueFilter(inc.created_at, [inc.kind, inc.device_label, inc.attempts, inc.alarm_triggered ? 'alarm' : ''], incidentFilter)).length}
+          />
+        </div>
+
         <div className="mt-4 space-y-3">
-          {incidents.data?.length ? (
-            incidents.data.map((inc) => (
+          {(incidents.data || []).filter((inc) => matchesIssueFilter(inc.created_at, [inc.kind, inc.device_label, inc.attempts, inc.alarm_triggered ? 'alarm' : ''], incidentFilter)).length ? (
+            (incidents.data || [])
+              .filter((inc) => matchesIssueFilter(inc.created_at, [inc.kind, inc.device_label, inc.attempts, inc.alarm_triggered ? 'alarm' : ''], incidentFilter))
+              .map((inc) => (
               <article key={inc.id} className={`flex flex-wrap items-center justify-between gap-4 rounded-lg bg-white/[.04] p-4 ${inc.reviewed ? 'opacity-65' : ''}`}>
                 <div className="flex items-start gap-3">
                   <span className="mt-0.5 grid h-10 w-10 place-items-center rounded-lg bg-coral/15 text-coral">
@@ -844,9 +905,21 @@ export function DeviceGuard() {
         <p className="mt-1 text-xs text-slate-400">
           Records who unlocked the device, their live face snapshot, and every screen or action they performed while granted access.
         </p>
+        <div className="mt-3">
+          <IssueSearchBar
+            value={logFilter}
+            onChange={setLogFilter}
+            placeholder="Search actor, outcome, action, date, or time..."
+            totalCount={logs.data?.length ?? 0}
+            filteredCount={(logs.data || []).filter((log) => matchesIssueFilter(log.created_at, [log.actor, log.outcome, log.device_label, ...(log.actions || []).map((a) => `${a.page} ${a.action}`)], logFilter)).length}
+          />
+        </div>
         <div className="mt-4 space-y-3">
-          {logs.data?.length ? (
-            logs.data.slice(0, 15).map((log) => (
+          {(logs.data || []).filter((log) => matchesIssueFilter(log.created_at, [log.actor, log.outcome, log.device_label, ...(log.actions || []).map((a) => `${a.page} ${a.action}`)], logFilter)).length ? (
+            (logs.data || [])
+              .filter((log) => matchesIssueFilter(log.created_at, [log.actor, log.outcome, log.device_label, ...(log.actions || []).map((a) => `${a.page} ${a.action}`)], logFilter))
+              .slice(0, 30)
+              .map((log) => (
               <div key={log.id} className="rounded-lg bg-white/[.03] p-3.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">

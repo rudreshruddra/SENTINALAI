@@ -11,6 +11,7 @@ import { Auth } from './pages/Auth'
 import { Contacts } from './pages/Contacts'
 import { Dashboard } from './pages/Dashboard'
 import { DeviceGuard } from './pages/DeviceGuard'
+import { EvidenceMap } from './pages/EvidenceMap'
 import { Landing } from './pages/Landing'
 import { LiveProtection } from './pages/LiveProtection'
 import { SafetyCenter } from './pages/SafetyCenter'
@@ -47,6 +48,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <Route path="/app" element={<Protected />}>
             <Route index element={<Dashboard />} />
             <Route path="guard" element={<DeviceGuard />} />
+            <Route path="evidence" element={<EvidenceMap />} />
             <Route path="live" element={<LiveProtection />} />
             <Route path="safety" element={<SafetyCenter />} />
             <Route path="threats" element={<Threats />} />

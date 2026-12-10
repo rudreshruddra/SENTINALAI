@@ -35,10 +35,12 @@ export function GuardLockOverlay({
   open,
   lockReason = '',
   onUnlocked,
+  onUnlockAndHandoff,
 }: {
   open: boolean
   lockReason?: string
   onUnlocked: (info: { actor: string; result: 'owner' | 'granted'; logId?: number; previousFailures?: number }) => void
+  onUnlockAndHandoff?: () => void
 }) {
   const client = useQueryClient()
   const [pin, setPin] = useState('')
@@ -89,34 +91,51 @@ export function GuardLockOverlay({
     }
   }, [open])
 
+  const acquireStream = useCallback(async () => {
+    if (streamRef.current && streamRef.current.active) {
+      if (videoRef.current && !videoRef.current.srcObject) {
+        videoRef.current.srcObject = streamRef.current
+        await videoRef.current.play().catch(() => {})
+      }
+      return { stream: streamRef.current, temporary: false }
+    }
+    if (!navigator.mediaDevices?.getUserMedia) return null
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+      audio: false,
+    })
+    if (videoRef.current) {
+      videoRef.current.srcObject = stream
+      await videoRef.current.play().catch(() => {})
+    }
+    await new Promise((r) => setTimeout(r, 350))
+    return { stream, temporary: true }
+  }, [])
+
   const captureEvidence = useCallback(async (kind: 'photo' | 'video', seconds: number, attemptCount: number, alarm: boolean) => {
     const deviceLabel = `${navigator.platform || 'Device'} (${navigator.userAgent.includes('Android') ? 'Android' : 'Web'})`
     if (!navigator.mediaDevices?.getUserMedia) {
       await api.post('/guard/incidents/note', { attempts: attemptCount, device_label: deviceLabel, reason: 'Camera API unavailable', alarm }).catch(() => {})
       void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
       void client.invalidateQueries({ queryKey: ['alerts'] })
       return
     }
     setCapturing(kind)
-    let stream: MediaStream | null = null
+    let acquired: { stream: MediaStream; temporary: boolean } | null = null
     let uploaded = false
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      })
+      acquired = await acquireStream()
+      if (!acquired) throw new Error('Camera unavailable')
+      const stream = acquired.stream
       const video = videoRef.current
-      if (video) {
-        video.srcObject = stream
-        await video.play().catch(() => {})
-      }
 
       const loc = await readQuickLocation()
       let blob: Blob | null = null
       let filename = kind === 'photo' ? 'intruder.jpg' : 'intruder.webm'
 
       if (kind === 'photo') {
-        await new Promise((r) => setTimeout(r, 450))
+        await new Promise((r) => setTimeout(r, 250))
         const canvas = document.createElement('canvas')
         canvas.width = video?.videoWidth || 640
         canvas.height = video?.videoHeight || 480
@@ -158,47 +177,36 @@ export function GuardLockOverlay({
     } catch {
       // Camera permission denied or hardware busy
     } finally {
-      stream?.getTracks().forEach((t) => t.stop())
-      if (videoRef.current) videoRef.current.srcObject = null
+      if (acquired?.temporary) {
+        acquired.stream.getTracks().forEach((t) => t.stop())
+        if (videoRef.current) videoRef.current.srcObject = null
+      }
       setCapturing(null)
     }
     if (!uploaded) {
       await api.post('/guard/incidents/note', { attempts: attemptCount, device_label: deviceLabel, reason: 'Camera permission denied or no camera', alarm }).catch(() => {})
     }
     void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+    void client.invalidateQueries({ queryKey: ['guard-map-status'] })
     void client.invalidateQueries({ queryKey: ['alerts'] })
-  }, [client])
+  }, [acquireStream, client])
 
-  const acquireStream = useCallback(async () => {
-    if (streamRef.current && streamRef.current.active) {
-      if (videoRef.current && !videoRef.current.srcObject) {
-        videoRef.current.srcObject = streamRef.current
-        await videoRef.current.play().catch(() => {})
-      }
-      return { stream: streamRef.current, temporary: false }
-    }
-    if (!navigator.mediaDevices?.getUserMedia) return null
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-      audio: false,
-    })
-    if (videoRef.current) {
-      videoRef.current.srcObject = stream
-      await videoRef.current.play().catch(() => {})
-    }
-    await new Promise((r) => setTimeout(r, 350))
-    return { stream, temporary: true }
-  }, [])
-
-  const captureUnlockFace = useCallback(async (logId: number): Promise<{ mismatch?: boolean }> => {
+  const captureUnlockFace = useCallback(async (logId: number): Promise<{ ok: boolean; mismatch?: boolean; unreadable?: boolean; reason?: string }> => {
     try {
       const acquired = await acquireStream()
-      if (!acquired) return {}
+      if (!acquired) return { ok: false, unreadable: true, reason: 'Front camera is unavailable or permission was denied.' }
       const video = videoRef.current
+      if (!video || !video.videoWidth || !video.videoHeight) {
+        await new Promise((r) => setTimeout(r, 350))
+      }
+      if (!video || !video.videoWidth || !video.videoHeight) {
+        if (acquired.temporary) acquired.stream.getTracks().forEach((t) => t.stop())
+        return { ok: false, unreadable: true, reason: 'Camera feed is not ready to read a face.' }
+      }
       const canvas = document.createElement('canvas')
-      canvas.width = video?.videoWidth || 480
-      canvas.height = video?.videoHeight || 480
-      if (video) canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+      canvas.width = video.videoWidth
+      canvas.height = video.videoHeight
+      canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85))
       if (acquired.temporary) {
         acquired.stream.getTracks().forEach((t) => t.stop())
@@ -206,15 +214,16 @@ export function GuardLockOverlay({
       if (blob && blob.size > 0) {
         const form = new FormData()
         form.append('file', new File([blob], 'unlock-face.jpg', { type: 'image/jpeg' }))
-        const { data } = await api.post<{ mismatch?: boolean }>(`/guard/logs/${logId}/face`, form)
-        return data
+        const { data } = await api.post<{ face_verified?: boolean; mismatch?: boolean; unreadable?: boolean; reason?: string }>(`/guard/logs/${logId}/face`, form)
+        return { ok: Boolean(data.face_verified), mismatch: data.mismatch, unreadable: data.unreadable, reason: data.reason }
       }
+      return { ok: false, unreadable: true, reason: 'Captured camera snapshot was empty.' }
     } catch {
-      // Camera permission may not be granted yet.
+      return { ok: false, unreadable: true, reason: 'Could not read live face from front camera.' }
     } finally {
       void client.invalidateQueries({ queryKey: ['guard-logs'] })
+      void client.invalidateQueries({ queryKey: ['guard-incidents'] })
     }
-    return {}
   }, [acquireStream, client])
 
   const sendSilentDuressBeacon = useCallback(async () => {
@@ -241,7 +250,7 @@ export function GuardLockOverlay({
     await api.post('/guard/duress-beacon', form).catch(() => {})
   }, [acquireStream])
 
-  const submitPin = async (entered: string) => {
+  const submitPin = async (entered: string, startHandoff = false) => {
     if (!entered || busy) return
     setBusy(true)
     setError('')
@@ -258,11 +267,18 @@ export function GuardLockOverlay({
       } else if (data.result === 'owner' || data.result === 'granted') {
         if (data.log_id) {
           const check = await captureUnlockFace(data.log_id)
-          if (data.result === 'granted' && check.mismatch) {
+          if (data.result === 'granted' && (!check.ok || check.unreadable || check.mismatch)) {
             startAlarm()
             setAlarmOn(true)
-            setError('SECURITY ERROR: Live face does not match the authorised person! Device locked & buzz alarm active.')
-            void notifyDevice('SentinelAI Face Mismatch', 'Someone used a granted PIN with an unrecognised face.')
+            setError(
+              check.unreadable
+                ? `DEVICE LOCKED: Face was not read properly (${check.reason || 'camera covered or unclear'}). Mobile locked immediately & alarm active.`
+                : `SECURITY ERROR: ${check.reason || 'Live face does not match the authorised person!'} Device locked & buzz alarm active.`,
+            )
+            void notifyDevice(
+              'SentinelAI Guest Face Lock',
+              check.reason || 'Guest face could not be read properly — mobile locked immediately.',
+            )
             setBusy(false)
             return
           }
@@ -276,6 +292,9 @@ export function GuardLockOverlay({
           logId: data.log_id,
           previousFailures: data.previous_failures,
         })
+        if (startHandoff && data.result === 'owner' && onUnlockAndHandoff) {
+          onUnlockAndHandoff()
+        }
       } else if (data.result === 'denied') {
         setAttempts(data.attempts)
         setError(`ACCESS DENIED: Incorrect PIN (attempt ${data.attempts}). Unauthorised access is being recorded.`)
@@ -403,11 +422,22 @@ export function GuardLockOverlay({
         <button
           type="button"
           disabled={pin.length < 4 || busy}
-          onClick={() => void submitPin(pin)}
+          onClick={() => void submitPin(pin, false)}
           className="mt-4 w-full rounded-lg bg-cyan py-3 font-semibold text-ink shadow-glow disabled:opacity-50"
         >
           {busy ? 'Checking PIN...' : 'Unlock Device'}
         </button>
+
+        {onUnlockAndHandoff && (
+          <button
+            type="button"
+            disabled={pin.length < 4 || busy}
+            onClick={() => void submitPin(pin, true)}
+            className="mt-2 w-full rounded-lg border border-lime/40 bg-lime/10 py-2.5 text-xs font-semibold text-lime hover:bg-lime/20 disabled:opacity-50"
+          >
+            Owner PIN → Unlock &amp; Quick Hand-Off
+          </button>
+        )}
 
         {attempts > 0 && !alarmOn && (
           <p className="mt-3 text-[11px] text-slate-500">Failed attempts this session: {attempts}</p>

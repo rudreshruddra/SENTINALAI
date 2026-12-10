@@ -1,5 +1,6 @@
 import json
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
@@ -13,7 +14,7 @@ from app.core.config import BACKEND_DIR, get_settings
 from app.core.security import current_user, hash_password, verify_password
 from app.database import get_db
 from app.models import AccessGrant, AccessLog, Geofence, GuardSettings, IntrusionIncident, TrustedContact, User, UserProfile
-from app.services.face import compute_face_signature, face_similarity, is_same_face
+from app.services.face import check_face_readability, compute_face_signature, face_similarity, is_same_face
 from app.services.notify import record_event
 
 router = APIRouter(prefix="/guard", tags=["Device Guard"])
@@ -73,6 +74,14 @@ class IncidentNoteIn(BaseModel):
     reason: str = Field(default="Camera unavailable", max_length=200)
     alarm: bool = False
 
+class QuickHandoffIn(BaseModel):
+    duration_minutes: int = Field(default=15, ge=1, le=240)
+    range_meters: int = Field(default=150, ge=25, le=50000)
+    device_label: str = Field(default="", max_length=160)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_meters: int = Field(default=0, ge=0, le=100000)
+
 
 def now() -> datetime: return datetime.now(timezone.utc)
 def aware(value: datetime | None) -> datetime | None:
@@ -128,9 +137,43 @@ def evidence_path(item: IntrusionIncident) -> Path:
     return Path(get_settings().evidence_dir) / item.evidence_file
 
 
+def _purge_revoked_locations(db: Session, user: User, guard: GuardSettings) -> bool:
+    """Ensure any anchor or geofence tied to a revoked person (with no active grant of the same name) is removed."""
+    all_grants = db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id)).all()
+    active_names = {
+        g.name.strip().lower()
+        for g in all_grants
+        if g.active and (not g.expires_at or aware(g.expires_at) > now())
+    }
+    revoked_names = {
+        g.name.strip().lower()
+        for g in all_grants
+        if not g.active and g.name.strip().lower() not in active_names
+    }
+    if not revoked_names:
+        return False
+    changed = False
+    if guard.anchor_label and guard.anchor_label.strip().lower() in revoked_names:
+        guard.anchor_lat = ""
+        guard.anchor_lon = ""
+        guard.anchor_label = ""
+        guard.anchor_accuracy = 0
+        guard.anchor_updated_at = None
+        guard.updated_at = now()
+        changed = True
+    for zone in db.scalars(select(Geofence).where(Geofence.user_id == user.id)).all():
+        if zone.name.strip().lower() in revoked_names:
+            db.delete(zone)
+            changed = True
+    if changed:
+        db.commit()
+    return changed
+
+
 @router.get("")
 def get_guard(user: User = Depends(current_user), db: Session = Depends(get_db)):
     guard = guard_for(db, user)
+    _purge_revoked_locations(db, user, guard)
     return {**guard_payload(guard), "grants": len(active_grants(db, user))}
 
 @router.post("/pin")
@@ -141,10 +184,13 @@ def set_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depen
     if any(verify_password(body.pin, grant.pin_hash) for grant in active_grants(db, user)):
         raise HTTPException(409, "This PIN is already assigned to someone with access. Choose a different owner PIN.")
     guard = guard_for(db, user)
-    first_setup = not guard.pin_hash
     guard.pin_hash = hash_password(body.pin); guard.failed_streak = 0; guard.updated_at = now()
-    if first_setup:
-        guard.enabled = True
+    # Auto-activate full protection as soon as the Owner PIN is configured
+    guard.enabled = True
+    guard.lock_on_open = True
+    guard.lock_on_move = True
+    guard.alarm_enabled = True
+    guard.email_alerts = True
     db.commit()
     return guard_payload(guard)
 
@@ -233,6 +279,23 @@ def set_anchor(body: AnchorIn, user: User = Depends(current_user), db: Session =
     db.commit()
     return guard_payload(guard)
 
+@router.delete("/anchor")
+def delete_anchor(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    guard = guard_for(db, user)
+    old_label = (guard.anchor_label or "").strip().lower()
+    guard.anchor_lat = ""
+    guard.anchor_lon = ""
+    guard.anchor_label = ""
+    guard.anchor_accuracy = 0
+    guard.anchor_updated_at = None
+    guard.updated_at = now()
+    if old_label:
+        for zone in db.scalars(select(Geofence).where(Geofence.user_id == user.id)).all():
+            if zone.name.strip().lower() == old_label:
+                db.delete(zone)
+    db.commit()
+    return guard_payload(guard)
+
 @router.post("/location-guard")
 async def check_location_guard(body: LocationGuardIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
     guard = guard_for(db, user)
@@ -277,7 +340,17 @@ async def check_location_guard(body: LocationGuardIn, background: BackgroundTask
         background=background, email=guard.email_alerts, notify_admins=True,
         action="Device access was automatically locked. Review Device Guard immediately.",
     )
-    return {"locked": True, "distance_meters": round(distance), "allowed_meters": allowed, "reason": reason}
+    incident = IntrusionIncident(
+        user_id=user.id,
+        kind="location",
+        attempts=1,
+        device_label=f"Boundary breach ({actor_label}): {reason}"[:160],
+        latitude=str(body.latitude)[:32],
+        longitude=str(body.longitude)[:32],
+        alarm_triggered=True,
+    )
+    db.add(incident); db.commit()
+    return {"locked": True, "distance_meters": round(distance), "allowed_meters": allowed, "reason": reason, "incident_id": incident.id}
 
 @router.post("/incidents/note")
 async def record_incident_note(body: IncidentNoteIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -353,9 +426,223 @@ async def upload_grant_face(grant_id: int, background: BackgroundTasks, file: Up
 async def revoke_grant(grant_id: int, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
     grant = db.get(AccessGrant, grant_id)
     if not grant or grant.user_id != user.id: raise HTTPException(404, "Access grant not found")
-    grant.active = False; db.commit()
-    await record_event(db, user, "Device access revoked", "low", f"{grant.name} can no longer unlock this device.", background=background)
-    return {"ok": True}
+    grant.active = False
+    # Also terminate any active access sessions and revoke/remove saved location anchor & geofence for this person
+    open_logs = db.scalars(select(AccessLog).where(AccessLog.user_id == user.id, AccessLog.grant_id == grant.id, AccessLog.ended_at == None)).all()  # noqa: E711
+    for log in open_logs:
+        try: actions = json.loads(log.actions_json or "[]")
+        except Exception: actions = []
+        actions.append({"at": now().isoformat(), "page": "Evidence & Map", "action": f"REVOKED: {grant.name}'s device and map access terminated by owner"})
+        log.actions_json = json.dumps(actions)
+        log.ended_at = now()
+    db.commit()
+    guard = guard_for(db, user)
+    _purge_revoked_locations(db, user, guard)
+    await record_event(db, user, "Device & map access revoked", "low", f"{grant.name}'s device access and saved location details have been revoked.", background=background)
+    return {"ok": True, "grant_id": grant.id, "access_status": "REVOKED", "map_status": "MAP_REVOKED"}
+
+@router.post("/quick-handoff")
+async def start_quick_handoff(body: QuickHandoffIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from app.models import LiveLocationState
+    guard = guard_for(db, user)
+    existing_quick = db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id, AccessGrant.relationship == "Quick Hand-Off")).all()
+    guest_name = f"Quick Guest #{len(existing_quick) + 1}"
+    expires_at = now() + timedelta(minutes=body.duration_minutes)
+    random_pin = str(secrets.randbelow(900_000) + 100_000)
+
+    grant = AccessGrant(
+        user_id=user.id,
+        name=guest_name,
+        relationship="Quick Hand-Off",
+        pin_hash=hash_password(random_pin),
+        face_path="",
+        face_signature="",
+        expires_at=expires_at,
+        active=True,
+        last_used_at=now(),
+    )
+    db.add(grant)
+    db.flush()
+
+    anchor_set = False
+    if body.latitude is not None and body.longitude is not None:
+        guard.anchor_lat = str(body.latitude)
+        guard.anchor_lon = str(body.longitude)
+        guard.anchor_accuracy = body.accuracy_meters
+        guard.anchor_label = guest_name
+        guard.move_range_meters = body.range_meters
+        guard.lock_on_move = True
+        guard.anchor_updated_at = now()
+        guard.updated_at = now()
+        zone = Geofence(
+            user_id=user.id,
+            name=guest_name,
+            latitude=str(body.latitude),
+            longitude=str(body.longitude),
+            radius_meters=body.range_meters,
+            enabled=True,
+        )
+        db.add(zone)
+        loc = db.scalar(select(LiveLocationState).where(LiveLocationState.user_id == user.id)) or LiveLocationState(user_id=user.id, latitude="", longitude="")
+        loc.latitude = str(body.latitude)
+        loc.longitude = str(body.longitude)
+        loc.accuracy_meters = body.accuracy_meters
+        loc.outside_zones = ""
+        loc.updated_at = now()
+        db.add(loc)
+        anchor_set = True
+
+    label = body.device_label or "This device"
+    log = AccessLog(
+        user_id=user.id,
+        grant_id=grant.id,
+        actor=guest_name,
+        outcome="granted",
+        device_label=label,
+        actions_json=json.dumps([
+            {
+                "at": now().isoformat(),
+                "page": "Quick Hand-Off",
+                "action": f"Started {body.duration_minutes}-min Quick Hand-Off (auto-face + {body.range_meters}m boundary)",
+            }
+        ]),
+    )
+    db.add(log)
+    db.commit()
+    db.refresh(log)
+
+    await record_event(
+        db,
+        user,
+        "Quick Hand-Off started",
+        "low",
+        f"{guest_name} granted {body.duration_minutes} min temporary access"
+        + (f" locked within {body.range_meters}m of your current GPS." if anchor_set else "."),
+        background=background,
+    )
+    return {
+        "grant_id": grant.id,
+        "log_id": log.id,
+        "actor": guest_name,
+        "expires_at": expires_at.isoformat(),
+        "duration_minutes": body.duration_minutes,
+        "range_meters": body.range_meters,
+        "anchor_set": anchor_set,
+    }
+
+@router.post("/quick-handoff/{grant_id}/end")
+async def end_quick_handoff(grant_id: int, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    grant = db.get(AccessGrant, grant_id)
+    if not grant or grant.user_id != user.id:
+        raise HTTPException(404, "Quick Hand-Off session not found")
+    grant.active = False
+    open_logs = db.scalars(select(AccessLog).where(AccessLog.user_id == user.id, AccessLog.grant_id == grant.id, AccessLog.ended_at == None)).all()  # noqa: E711
+    for log in open_logs:
+        try: actions = json.loads(log.actions_json or "[]")
+        except Exception: actions = []
+        actions.append({"at": now().isoformat(), "page": "Quick Hand-Off", "action": f"Quick Hand-Off ended — {grant.name} revoked & device locked"})
+        log.actions_json = json.dumps(actions)
+        log.ended_at = now()
+    db.commit()
+    guard = guard_for(db, user)
+    _purge_revoked_locations(db, user, guard)
+    await record_event(
+        db,
+        user,
+        "Quick Hand-Off ended & revoked",
+        "low",
+        f"{grant.name}'s temporary hand-off expired or ended. Access and saved GPS boundary were revoked.",
+        background=background,
+    )
+    return {"ok": True, "grant_id": grant.id, "access_status": "REVOKED", "map_status": "MAP_REVOKED"}
+
+@router.get("/map-status")
+def map_status(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    from app.models import LiveLocationState
+    guard = guard_for(db, user)
+    _purge_revoked_locations(db, user, guard)
+    loc = db.scalar(select(LiveLocationState).where(LiveLocationState.user_id == user.id))
+    zones = db.scalars(select(Geofence).where(Geofence.user_id == user.id).order_by(Geofence.id.desc())).all()
+    grants = db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id).order_by(AccessGrant.created_at.desc())).all()
+    logs = db.scalars(select(AccessLog).where(AccessLog.user_id == user.id).order_by(AccessLog.created_at.desc()).limit(200)).all()
+    incidents = db.scalars(select(IntrusionIncident).where(IntrusionIncident.user_id == user.id).order_by(IntrusionIncident.created_at.desc()).limit(100)).all()
+
+    latest_log_by_grant: dict[int, AccessLog] = {}
+    for lg in logs:
+        if lg.grant_id and lg.grant_id not in latest_log_by_grant:
+            latest_log_by_grant[lg.grant_id] = lg
+
+    has_anchor = bool(guard.anchor_lat and guard.anchor_lon)
+    people = []
+    for g in grants:
+        is_expired = bool(g.expires_at and aware(g.expires_at) <= now())
+        if not g.active:
+            access_status = "REVOKED"
+            map_st = "MAP_REVOKED"
+            allowed_radius = 0
+        elif is_expired:
+            access_status = "EXPIRED"
+            map_st = "MAP_EXPIRED"
+            allowed_radius = 0
+        else:
+            access_status = "ACTIVE"
+            map_st = "MAP_ACTIVE" if has_anchor else "AWAITING_ANCHOR"
+            allowed_radius = guard.move_range_meters or 200
+
+        last_log = latest_log_by_grant.get(g.id)
+        last_action = ""
+        if last_log:
+            try:
+                acts = json.loads(last_log.actions_json or "[]")
+                if acts:
+                    last_action = f"{acts[-1].get('page', '')}: {acts[-1].get('action', '')}".strip(": ")
+            except Exception:
+                last_action = ""
+
+        people.append({
+            "id": g.id,
+            "name": g.name,
+            "relationship": g.relationship,
+            "face_path": g.face_path,
+            "access_status": access_status,
+            "map_status": map_st,
+            "allowed_radius_meters": allowed_radius,
+            "anchor_lat": guard.anchor_lat if access_status == "ACTIVE" else "",
+            "anchor_lon": guard.anchor_lon if access_status == "ACTIVE" else "",
+            "expires_at": g.expires_at,
+            "last_used_at": g.last_used_at,
+            "created_at": g.created_at,
+            "last_action": last_action,
+            "session_active": bool(last_log and last_log.ended_at is None and access_status == "ACTIVE"),
+        })
+
+    return {
+        "anchor": {
+            "configured": has_anchor,
+            "label": guard.anchor_label or "Safe Anchor",
+            "latitude": guard.anchor_lat or "",
+            "longitude": guard.anchor_lon or "",
+            "accuracy_meters": guard.anchor_accuracy or 0,
+            "radius_meters": guard.move_range_meters or 200,
+            "lock_on_move": bool(guard.lock_on_move),
+            "updated_at": guard.anchor_updated_at,
+        },
+        "live_location": {
+            "latitude": loc.latitude if loc else "",
+            "longitude": loc.longitude if loc else "",
+            "accuracy_meters": loc.accuracy_meters if loc else 0,
+            "outside_zones": [z for z in (loc.outside_zones.split(",") if loc and loc.outside_zones else []) if z],
+            "updated_at": loc.updated_at if loc else None,
+        },
+        "geofences": [
+            {"id": z.id, "name": z.name, "latitude": z.latitude, "longitude": z.longitude, "radius_meters": z.radius_meters, "enabled": z.enabled}
+            for z in zones
+        ],
+        "people": people,
+        "incident_pins": [
+            incident_payload(inc) for inc in incidents if inc.latitude and inc.longitude
+        ],
+    }
 
 @router.post("/unlock")
 async def unlock(body: UnlockIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -476,26 +763,68 @@ async def upload_log_face(log_id: int, background: BackgroundTasks, file: Upload
     (folder / filename).write_bytes(data)
     log.face_file = filename
     mismatch = False
+    unreadable = False
+    reason = ""
     similarity = 1.0
     if log.outcome == "granted" and log.grant_id:
+        readable, read_reason = check_face_readability(data)
         grant = db.get(AccessGrant, log.grant_id)
-        if grant and grant.face_signature:
+        if not readable:
+            unreadable = True
+            mismatch = True
+            reason = read_reason
+            similarity = 0.0
+            try: actions = json.loads(log.actions_json or "[]")
+            except Exception: actions = []
+            actions.append({"at": now().isoformat(), "page": "Face Security", "action": f"FACE NOT READ PROPERLY ({read_reason}) — immediate mobile lock triggered"})
+            log.actions_json = json.dumps(actions)
+            log.ended_at = now()
+            guard = guard_for(db, user)
+            await record_event(
+                db, user, "Guest face not read properly — device locked", "critical",
+                f"Guest access for {log.actor} was locked immediately because the live face could not be read properly ({read_reason}).",
+                background=background, email=guard.email_alerts, notify_admins=True,
+                attachments=[(f"unreadable-{log.id}.{ext}", data, content_type)],
+                action="Mobile was locked immediately. Review captured snapshot in Evidence & Map.",
+            )
+            unreadable_inc = IntrusionIncident(
+                user_id=user.id, kind="photo", attempts=1, evidence_file=filename, content_type=content_type,
+                device_label=f"Guest face unreadable ({log.actor}): {read_reason}"[:160],
+                alarm_triggered=True,
+            )
+            db.add(unreadable_inc)
+        elif grant and not grant.face_path:
+            # Quick Hand-Off: auto-save the live face snapshot onto the temporary grant so it shows in Guard & Evidence Map
+            faces_dir = BACKEND_DIR / "uploads" / "faces"; faces_dir.mkdir(parents=True, exist_ok=True)
+            grant_fname = f"quick-{user.id}-{grant.id}-{uuid4().hex}.{ext}"
+            (faces_dir / grant_fname).write_bytes(data)
+            grant.face_path = f"/uploads/faces/{grant_fname}"
+            grant.face_signature = compute_face_signature(data)
+        elif grant and grant.face_signature:
             live_sig = compute_face_signature(data)
             similarity = face_similarity(live_sig, grant.face_signature)
             if similarity < 0.45:
                 mismatch = True
+                reason = f"Live face did not match {grant.name} ({round(similarity * 100)}% match)."
                 try: actions = json.loads(log.actions_json or "[]")
                 except Exception: actions = []
                 actions.append({"at": now().isoformat(), "page": "Face Security", "action": f"FACE MISMATCH ({round(similarity * 100)}% match) — lockdown triggered"})
                 log.actions_json = json.dumps(actions)
+                log.ended_at = now()
                 guard = guard_for(db, user)
                 await record_event(db, user, "Face mismatch on granted unlock", "critical",
                                    f"Someone unlocked with {grant.name}'s PIN, but their live face did not match ({round(similarity * 100)}% match).",
                                    background=background, email=guard.email_alerts, notify_admins=True,
                                    attachments=[(f"mismatch-{log.id}.{ext}", data, content_type)],
                                    action="Device locked down and buzz alarm triggered.")
+                mismatch_inc = IntrusionIncident(
+                    user_id=user.id, kind="photo", attempts=1, evidence_file=filename, content_type=content_type,
+                    device_label=f"Face mismatch ({grant.name}, {round(similarity * 100)}% match)"[:160],
+                    alarm_triggered=True,
+                )
+                db.add(mismatch_inc)
     db.commit()
-    return {"ok": True, "face_verified": not mismatch, "mismatch": mismatch, "similarity": similarity}
+    return {"ok": True, "face_verified": not mismatch and not unreadable, "mismatch": mismatch, "unreadable": unreadable, "reason": reason, "similarity": similarity}
 
 @router.post("/duress-beacon")
 async def duress_beacon(background: BackgroundTasks, file: UploadFile | None = File(default=None),
