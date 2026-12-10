@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   selenium-web-tests:
-    name: Selenium Web Tests
+    name: Selenium Web Tests (250)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,13 +25,17 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
       - name: Build frontend & install dependencies
+        env:
+          VITE_API_URL: /api/v1
         run: |
           npm ci --prefix frontend && npm run --prefix frontend build
           pip install -r backend/requirements.txt
           npm install --prefix AutomationTesting/SeleniumWeb
-      - name: Start FastAPI server & run Selenium E2E tests
+      - name: Start FastAPI server & run 250 Selenium Web E2E tests
         env:
           TEST_BASE_URL: http://127.0.0.1:8001
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
           HEADLESS: 'true'
         run: |
           (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
@@ -40,7 +44,7 @@ jobs:
             sleep 1
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
-          npm --prefix AutomationTesting/SeleniumWeb test
+          npm --prefix AutomationTesting/SeleniumWeb run test:250
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -50,7 +54,7 @@ jobs:
             AutomationTesting/SeleniumWeb/screenshots/
 
   appium-mobile-tests:
-    name: Appium Mobile Tests
+    name: Appium Android Tests (250)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +63,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
       - name: Build Android Debug APK
+        env:
+          VITE_API_URL: /api/v1
         run: |
           npm ci --prefix frontend && npm run --prefix frontend android:sync
           echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > frontend/android/local.properties
@@ -69,7 +75,7 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Run Appium Mobile Tests on Android Emulator
+      - name: Run 250 Appium Mobile Tests on Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 29
@@ -91,8 +97,8 @@ jobs:
             AutomationTesting/Test_Results/Android/
             AutomationTesting/AppiumMobile/screenshots/
 
-  load-tests:
-    name: Load Tests
+  backend-api-tests:
+    name: Backend API Tests (150)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -100,26 +106,28 @@ jobs:
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
-      - uses: grafana/setup-k6-action@v1
-      - name: Start FastAPI backend & run 100-VU 1m load test
+      - name: Install dependencies & run 150 Backend API tests
+        env:
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
         run: |
           pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting
           (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
           for _ in $(seq 1 25); do
             if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
             sleep 1
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
-          BACKEND_URL=http://127.0.0.1:8001 k6 run --summary-export=backend/summary.json AutomationTesting/PerformanceTesting/load-test.js
-          node AutomationTesting/PerformanceTesting/parse-results.js backend/summary.json
+          npm --prefix AutomationTesting run test:api150
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: load-results
-          path: AutomationTesting/Test_Results/Performance/
+          name: api-results
+          path: AutomationTesting/Test_Results/API/
 
-  dast-security-tests:
-    name: DAST Security Tests
+  integration-tests:
+    name: Integration Tests (100)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,17 +135,85 @@ jobs:
         with: { python-version: '3.12' }
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
-      - name: Run DAST & Dependency Security Gate
+      - name: Build frontend & run 100 Integration tests
+        env:
+          VITE_API_URL: /api/v1
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
         run: |
           npm ci --prefix frontend && npm run --prefix frontend build
           pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting
           (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
           for _ in $(seq 1 25); do
             if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
             sleep 1
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
-          BACKEND_URL=http://127.0.0.1:8001 node AutomationTesting/SecurityTesting/dast/zap-baseline.js
+          npm --prefix AutomationTesting run test:int100
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-results
+          path: AutomationTesting/Test_Results/Integration/
+
+  regression-tests:
+    name: Regression Tests (100)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Build frontend & run 100 Regression tests
+        env:
+          VITE_API_URL: /api/v1
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend build
+          pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8001/health >/dev/null
+          npm --prefix AutomationTesting run test:reg100
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: regression-results
+          path: AutomationTesting/Test_Results/Regression/
+
+  security-tests:
+    name: Security & DAST Tests (75 + ZAP)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Run 75 Security Tests + DAST & Dependency Gate
+        env:
+          VITE_API_URL: /api/v1
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend build
+          pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8001/health >/dev/null
+          npm --prefix AutomationTesting run test:sec75
+          node AutomationTesting/SecurityTesting/dast/zap-baseline.js
           node AutomationTesting/SecurityTesting/dependency/audit.js
           node AutomationTesting/SecurityTesting/security-summary.js
       - uses: actions/upload-artifact@v4
@@ -146,9 +222,82 @@ jobs:
           name: security-results
           path: AutomationTesting/Test_Results/Security/
 
+  ui-a11y-tests:
+    name: UI & Accessibility Tests (50)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: Build frontend & run 50 UI & Accessibility tests
+        env:
+          VITE_API_URL: /api/v1
+          TEST_BASE_URL: http://127.0.0.1:8001
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
+          HEADLESS: 'true'
+        run: |
+          npm ci --prefix frontend && npm run --prefix frontend build
+          pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting/SeleniumWeb
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8001/health >/dev/null
+          npm --prefix AutomationTesting/SeleniumWeb run test:ui50
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-results
+          path: AutomationTesting/Test_Results/UI/
+
+  performance-tests:
+    name: Performance Tests (25 + k6 100-VU/1m)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: grafana/setup-k6-action@v1
+      - name: Run 25 Performance Validation tests & k6 100-VU 1m load test
+        env:
+          BACKEND_URL: http://127.0.0.1:8001
+          CHECK_EMAIL_DELIVERABILITY: 'false'
+        run: |
+          pip install -r backend/requirements.txt
+          npm install --prefix AutomationTesting
+          (cd backend && uvicorn app.main:app --host 127.0.0.1 --port 8001) &
+          for _ in $(seq 1 25); do
+            if curl -sf http://127.0.0.1:8001/health >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8001/health >/dev/null
+          npm --prefix AutomationTesting run test:perf25
+          BACKEND_URL=http://127.0.0.1:8001 k6 run --summary-export=backend/summary.json AutomationTesting/PerformanceTesting/load-test.js
+          node AutomationTesting/PerformanceTesting/parse-results.js backend/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-results
+          path: AutomationTesting/Test_Results/Performance/
+
   bundle-reports:
-    name: Bundle Reports
-    needs: [selenium-web-tests, appium-mobile-tests, load-tests, dast-security-tests]
+    name: Bundle 1,000-Test Excel & HTML Reports
+    needs:
+      - selenium-web-tests
+      - appium-mobile-tests
+      - backend-api-tests
+      - integration-tests
+      - regression-tests
+      - security-tests
+      - ui-a11y-tests
+      - performance-tests
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -157,26 +306,70 @@ jobs:
         with: { node-version: '22' }
       - uses: actions/download-artifact@v4
         with: { path: AutomationTesting/downloaded-artifacts }
-      - name: Consolidate results & generate Excel + HTML dashboards
+      - name: Consolidate all 8 suites & generate 13-sheet Excel + HTML dashboards
         run: |
-          mkdir -p AutomationTesting/Test_Results/Web AutomationTesting/Test_Results/Android AutomationTesting/Test_Results/Performance AutomationTesting/Test_Results/Security AutomationTesting/Test_Results/Combined
-          cp -r AutomationTesting/downloaded-artifacts/selenium-results/* AutomationTesting/Test_Results/Web/ 2>/dev/null || true
-          cp -r AutomationTesting/downloaded-artifacts/appium-results/* AutomationTesting/Test_Results/Android/ 2>/dev/null || true
-          cp -r AutomationTesting/downloaded-artifacts/load-results/* AutomationTesting/Test_Results/Performance/ 2>/dev/null || true
-          cp -r AutomationTesting/downloaded-artifacts/security-results/* AutomationTesting/Test_Results/Security/ 2>/dev/null || true
-          npm install --prefix AutomationTesting exceljs
+          mkdir -p \
+            AutomationTesting/Test_Results/Web \
+            AutomationTesting/Test_Results/Android \
+            AutomationTesting/Test_Results/API \
+            AutomationTesting/Test_Results/Integration \
+            AutomationTesting/Test_Results/Regression \
+            AutomationTesting/Test_Results/Security \
+            AutomationTesting/Test_Results/UI \
+            AutomationTesting/Test_Results/Performance \
+            AutomationTesting/Test_Results/Combined
+          find AutomationTesting/downloaded-artifacts/selenium-results -name '*.json' -exec cp {} AutomationTesting/Test_Results/Web/ \; 2>/dev/null || true
+          find AutomationTesting/downloaded-artifacts/appium-results -name '*.json' -exec cp {} AutomationTesting/Test_Results/Android/ \; 2>/dev/null || true
+          find AutomationTesting/downloaded-artifacts/api-results -name '*.json' -exec cp {} AutomationTesting/Test_Results/API/ \; 2>/dev/null || true
+          find AutomationTesting/downloaded-artifacts/integration-results -name '*.json' -exec cp {} AutomationTesting/Test_Results/Integration/ \; 2>/dev/null || true
+          find AutomationTesting/downloaded-artifacts/regression-results -name '*.json' -exec cp {} AutomationTesting/Test_Results/Regression/ \; 2>/dev/null || true
+          find AutomationTesting/downloaded-artifacts/security-results -name '*.json' -exec cp {} AutomationTesting/Test_Results/Security/ \; 2>/dev/null || true
+          find AutomationTesting/downloaded-artifacts/ui-results -name '*.json' -exec cp {} AutomationTesting/Test_Results/UI/ \; 2>/dev/null || true
+          find AutomationTesting/downloaded-artifacts/performance-results -name '*.json' -exec cp {} AutomationTesting/Test_Results/Performance/ \; 2>/dev/null || true
+          npm install --prefix AutomationTesting
           npm --prefix AutomationTesting run report:all
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: final-qa-bundle
           path: |
+            AutomationTesting/ExcelReports/1000-test-execution-report.xlsx
             AutomationTesting/ExcelReports/final-testing-report.xlsx
             AutomationTesting/Test_Results/Combined/
 
+  project-approval-gate:
+    name: Project Approval Gate (Strict Zero-Failure)
+    needs:
+      - selenium-web-tests
+      - appium-mobile-tests
+      - backend-api-tests
+      - integration-tests
+      - regression-tests
+      - security-tests
+      - ui-a11y-tests
+      - performance-tests
+      - bundle-reports
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: final-qa-bundle
+          path: qa-bundle
+      - name: Enforce Strict Zero-Failure Quality Gate (1,000/1,000 Required)
+        run: |
+          mkdir -p AutomationTesting/Test_Results/Combined AutomationTesting/ExcelReports
+          find qa-bundle -name '1000-summary.json' -exec cp {} AutomationTesting/Test_Results/Combined/ \;
+          find qa-bundle -name '1000-test-dashboard.html' -exec cp {} AutomationTesting/Test_Results/Combined/ \;
+          find qa-bundle -name '1000-test-execution-report.xlsx' -exec cp {} AutomationTesting/ExcelReports/ \;
+          node AutomationTesting/ExcelReports/approvalGate.js
+
   deploy:
     name: Deploy
-    needs: [selenium-web-tests, appium-mobile-tests, load-tests, dast-security-tests, bundle-reports]
-    if: ${{ !cancelled() && needs.dast-security-tests.result == 'success' && needs.selenium-web-tests.result == 'success' }}
+    needs: [bundle-reports, project-approval-gate]
+    if: ${{ !cancelled() && needs.project-approval-gate.result == 'success' }}
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -186,6 +379,8 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
       - name: Build production frontend & inject report history
+        env:
+          VITE_API_URL: /api/v1
         run: |
           npm ci --prefix frontend && npm run --prefix frontend build
       - uses: actions/download-artifact@v4

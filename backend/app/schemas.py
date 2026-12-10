@@ -7,7 +7,7 @@ class RegisterIn(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 class LoginIn(BaseModel): email: EmailStr; password: str
 class TokenOut(BaseModel): access_token: str; token_type: str = "bearer"
-class DeviceIn(BaseModel): name: str; platform: str
+class DeviceIn(BaseModel): name: str = Field(min_length=1, max_length=120); platform: str = Field(min_length=1, max_length=40)
 class DeviceUpdateIn(BaseModel): name: str = Field(min_length=2, max_length=120); platform: str = Field(min_length=2, max_length=40); status: str = Field(default="protected", max_length=30); risk_score: int = Field(default=18, ge=0, le=100)
 class ContactIn(BaseModel): name: str = Field(min_length=1, max_length=120); phone: str = Field(default="", max_length=40); relationship: str = Field(default="", max_length=80)
 class ProfileIn(BaseModel): full_name: str = Field(min_length=2, max_length=120); phone: str = Field(default="", max_length=40); location_label: str = Field(default="", max_length=120); emergency_mode: bool = False

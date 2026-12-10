@@ -1,9 +1,12 @@
 {
   "name": "sentinelai-selenium-web",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "scripts": {
-    "test": "mocha tests/sentinel.e2e.test.js --timeout 60000"
+    "test": "mocha tests/suite_250.test.js --timeout 120000",
+    "test:250": "mocha tests/suite_250.test.js --timeout 120000",
+    "test:ui50": "mocha tests/ui_a11y_50.test.js --timeout 120000",
+    "test:legacy": "mocha tests/sentinel.e2e.test.js --timeout 60000"
   },
   "dependencies": {
     "chai": "^4.5.0",

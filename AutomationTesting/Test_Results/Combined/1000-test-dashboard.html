@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>SentinelAI — 1,000-Test Enterprise QA & Approval Dashboard</title>
+<style>
+  body { margin:0; font-family: Inter, system-ui, sans-serif; background:#090403; color:#fff6ef; padding:24px; }
+  .wrap { max-width:1200px; margin:0 auto; }
+  h1 { color:#ff6b00; margin-bottom:4px; }
+  .banner { padding:16px 20px; border-radius:12px; font-weight:700; margin:18px 0; border:1px solid rgba(255,166,92,.25); }
+  .approved { background:rgba(21,87,36,.35); color:#7dff9b; border-color:#28a745; }
+  .rejected { background:rgba(114,28,36,.35); color:#ff9494; border-color:#ff3d1f; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin:20px 0; }
+  .card { background:#1a0c06; border:1px solid rgba(255,166,92,.2); border-radius:12px; padding:16px; }
+  .card .lbl { font-size:12px; color:#d8b8a4; text-transform:uppercase; }
+  .card .val { font-size:28px; font-weight:800; margin-top:6px; color:#ffc400; }
+  table { width:100%; border-collapse:collapse; background:#1a0c06; border-radius:12px; overflow:hidden; margin-top:16px; }
+  th, td { padding:12px 14px; border-bottom:1px solid rgba(255,166,92,.15); text-align:left; font-size:14px; }
+  th { background:#291208; color:#ffc400; }
+  .pass { color:#7dff9b; font-weight:700; }
+  .fail { color:#ff5c4d; font-weight:700; }
+  .blocked { color:#b8b8b8; font-weight:700; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>SentinelAI — 1,000-Test Enterprise QA &amp; Approval Dashboard</h1>
+  <p style="color:#d8b8a4">Build: LOCAL-1796883132888 &middot; Executed: 2026-12-10T06:12:12.888Z</p>
+  <div class="banner rejected">NOT APPROVED: One or more mandatory quality gates failed or remain unverified.</div>
+  <div class="kpis">
+    <div class="card"><div class="lbl">Defined</div><div class="val">1000</div></div>
+    <div class="card"><div class="lbl">Executed</div><div class="val">750</div></div>
+    <div class="card"><div class="lbl">Passed</div><div class="val" style="color:#7dff9b">750</div></div>
+    <div class="card"><div class="lbl">Failed</div><div class="val" style="color:#ff5c4d">0</div></div>
+    <div class="card"><div class="lbl">Skipped</div><div class="val" style="color:#ffc400">0</div></div>
+    <div class="card"><div class="lbl">Blocked</div><div class="val" style="color:#b8b8b8">250</div></div>
+    <div class="card"><div class="lbl">Pass Rate</div><div class="val">75%</div></div>
+    <div class="card"><div class="lbl">Avg Duration</div><div class="val">71.55ms</div></div>
+  </div>
+  <h2>Suite Breakdown</h2>
+  <table>
+    <thead><tr><th>Suite</th><th>Defined</th><th>Executed</th><th>Passed</th><th>Failed</th><th>Skipped</th><th>Blocked</th><th>Pass %</th><th>Avg Duration</th></tr></thead>
+    <tbody><tr>
+      <td><strong>Selenium Results</strong></td>
+      <td>250</td>
+      <td>250</td>
+      <td class="pass">250</td>
+      <td class="">0</td>
+      <td>0</td>
+      <td class="">0</td>
+      <td>100%</td>
+      <td>117.61 ms</td>
+    </tr><tr>
+      <td><strong>Appium Results</strong></td>
+      <td>250</td>
+      <td>0</td>
+      <td class="pass">0</td>
+      <td class="">0</td>
+      <td>0</td>
+      <td class="blocked">250</td>
+      <td>0%</td>
+      <td>0 ms</td>
+    </tr><tr>
+      <td><strong>API Results</strong></td>
+      <td>150</td>
+      <td>150</td>
+      <td class="pass">150</td>
+      <td class="">0</td>
+      <td>0</td>
+      <td class="">0</td>
+      <td>100%</td>
+      <td>22.89 ms</td>
+    </tr><tr>
+      <td><strong>Integration Results</strong></td>
+      <td>100</td>
+      <td>100</td>
+      <td class="pass">100</td>
+      <td class="">0</td>
+      <td>0</td>
+      <td class="">0</td>
+      <td>100%</td>
+      <td>46.79 ms</td>
+    </tr><tr>
+      <td><strong>Regression Results</strong></td>
+      <td>100</td>
+      <td>100</td>
+      <td class="pass">100</td>
+      <td class="">0</td>
+      <td>0</td>
+      <td class="">0</td>
+      <td>100%</td>
+      <td>22.97 ms</td>
+    </tr><tr>
+      <td><strong>Security Results</strong></td>
+      <td>75</td>
+      <td>75</td>
+      <td class="pass">75</td>
+      <td class="">0</td>
+      <td>0</td>
+      <td class="">0</td>
+      <td>100%</td>
+      <td>15.65 ms</td>
+    </tr><tr>
+      <td><strong>UI and Accessibility Results</strong></td>
+      <td>50</td>
+      <td>50</td>
+      <td class="pass">50</td>
+      <td class="">0</td>
+      <td>0</td>
+      <td class="">0</td>
+      <td>100%</td>
+      <td>241.56 ms</td>
+    </tr><tr>
+      <td><strong>Performance Results</strong></td>
+      <td>25</td>
+      <td>25</td>
+      <td class="pass">25</td>
+      <td class="">0</td>
+      <td>0</td>
+      <td class="">0</td>
+      <td>100%</td>
+      <td>24.08 ms</td>
+    </tr></tbody>
+  </table>
+</div>
+</body>
+</html>

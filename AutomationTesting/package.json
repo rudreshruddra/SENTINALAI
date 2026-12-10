@@ -1,20 +1,31 @@
 {
   "name": "sentinelai-automation-testing",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Enterprise Web, Android, Performance, Security & Reporting Automation Suite for SentinelAI",
+  "description": "Enterprise 1,000-Test Web, Android, API, Integration, Regression, Security, UI, Performance & Strict Approval Gate Suite for SentinelAI",
   "scripts": {
-    "test:web": "npm --prefix SeleniumWeb test",
+    "test:web": "npm --prefix SeleniumWeb run test:250",
+    "test:web250": "npm --prefix SeleniumWeb run test:250",
+    "test:ui50": "npm --prefix SeleniumWeb run test:ui50",
     "test:android": "npm --prefix AppiumMobile test",
+    "test:android250": "npm --prefix AppiumMobile test",
+    "test:api150": "mocha Suites/api_150.test.js --timeout 60000",
+    "test:int100": "mocha Suites/integration_100.test.js --timeout 60000",
+    "test:reg100": "mocha Suites/regression_100.test.js --timeout 60000",
+    "test:sec75": "mocha Suites/security_75.test.js --timeout 60000",
+    "test:perf25": "mocha Suites/performance_25.test.js --timeout 120000",
     "test:load": "node PerformanceTesting/parse-results.js",
     "test:security": "node SecurityTesting/dast/zap-baseline.js && node SecurityTesting/dependency/audit.js && node SecurityTesting/security-summary.js",
-    "test:all": "npm run test:web && npm run test:security",
     "report:excel": "node ExcelReports/generateExcel.js",
     "report:html": "node ExcelReports/generateHtml.js",
-    "report:all": "npm run report:excel && npm run report:html",
+    "report:1000": "node ExcelReports/generate1000Excel.js",
+    "report:all": "node ExcelReports/generateExcel.js && node ExcelReports/generateHtml.js && node ExcelReports/generate1000Excel.js",
+    "gate:approve": "node ExcelReports/approvalGate.js",
     "build": "npm --prefix ../frontend run build"
   },
   "dependencies": {
-    "exceljs": "^4.4.0"
+    "chai": "^4.5.0",
+    "exceljs": "^4.4.0",
+    "mocha": "^11.0.1"
   }
 }

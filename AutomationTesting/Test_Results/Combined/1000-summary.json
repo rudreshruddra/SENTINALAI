@@ -1,0 +1,108 @@
+{
+  "buildId": "LOCAL-1796883132888",
+  "executedAt": "2026-12-10T06:12:12.888Z",
+  "totalDefined": 1000,
+  "executed": 750,
+  "passed": 750,
+  "failed": 0,
+  "skipped": 0,
+  "blocked": 250,
+  "passPct": 75,
+  "failPct": 0,
+  "avgDurationMs": 71.55,
+  "criticalSec": 0,
+  "highSec": 0,
+  "loadPassed": true,
+  "isApproved": false,
+  "approvalStatus": "NOT APPROVED: One or more mandatory quality gates failed or remain unverified.",
+  "suites": [
+    {
+      "module": "Selenium Results",
+      "defined": 250,
+      "executed": 250,
+      "passed": 250,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "passPct": "100%",
+      "avgMs": 117.61
+    },
+    {
+      "module": "Appium Results",
+      "defined": 250,
+      "executed": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 250,
+      "passPct": "0%",
+      "avgMs": 0
+    },
+    {
+      "module": "API Results",
+      "defined": 150,
+      "executed": 150,
+      "passed": 150,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "passPct": "100%",
+      "avgMs": 22.89
+    },
+    {
+      "module": "Integration Results",
+      "defined": 100,
+      "executed": 100,
+      "passed": 100,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "passPct": "100%",
+      "avgMs": 46.79
+    },
+    {
+      "module": "Regression Results",
+      "defined": 100,
+      "executed": 100,
+      "passed": 100,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "passPct": "100%",
+      "avgMs": 22.97
+    },
+    {
+      "module": "Security Results",
+      "defined": 75,
+      "executed": 75,
+      "passed": 75,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "passPct": "100%",
+      "avgMs": 15.65
+    },
+    {
+      "module": "UI and Accessibility Results",
+      "defined": 50,
+      "executed": 50,
+      "passed": 50,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "passPct": "100%",
+      "avgMs": 241.56
+    },
+    {
+      "module": "Performance Results",
+      "defined": 25,
+      "executed": 25,
+      "passed": 25,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "passPct": "100%",
+      "avgMs": 24.08
+    }
+  ]
+}

@@ -98,7 +98,7 @@ if (dist_dir / "assets").exists():
 
 @app.get("/{full_path:path}")
 def serve_spa(full_path: str):
-    if full_path.startswith(("api/", "uploads/", "docs", "redoc", "openapi.json")):
+    if full_path.startswith(("api/", "uploads/", "docs", "redoc", "openapi.json", ".")) or "/." in full_path or ".." in full_path:
         raise HTTPException(404, "Not found")
     index_file = dist_dir / "index.html"
     if not index_file.exists():
