@@ -33,11 +33,16 @@ describe('Suite A: Selenium Web E2E (WEB-001 to WEB-250)', function () {
   let n = 1
   const add = (subCategory, testName, fn) => {
     const testId = `WEB-${String(n++).padStart(3, '0')}`
+    const recordResult = (rec) => {
+      const idx = results.findIndex((r) => r.testId === rec.testId)
+      if (idx >= 0) results[idx] = rec
+      else results.push(rec)
+    }
     it(`${testId}: [${subCategory}] ${testName}`, async function () {
       const t0 = Date.now()
       try {
         const actual = await fn()
-        results.push({
+        recordResult({
           testId,
           category: 'Selenium Web E2E',
           subCategory,
@@ -60,7 +65,7 @@ describe('Suite A: Selenium Web E2E (WEB-001 to WEB-250)', function () {
           shot = path.join(screenshotsDir, `${testId}.png`)
           fs.writeFileSync(shot, await driver.takeScreenshot(), 'base64')
         } catch { /* ignore */ }
-        results.push({
+        recordResult({
           testId,
           category: 'Selenium Web E2E',
           subCategory,
@@ -273,8 +278,10 @@ describe('Suite A: Selenium Web E2E (WEB-001 to WEB-250)', function () {
     const subIdx = Math.ceil(i / modules.length)
     add('Application Modules', `${label} module check #${subIdx} on ${route}`, async () => {
       await base.open(route)
-      await driver.wait(until.elementLocated(By.css('h1')), 10000)
-      const h1 = await driver.findElement(By.css('h1')).getText()
+      const h1 = await driver.wait(async () => {
+        const txt = await driver.executeScript('return (document.querySelector("h1")?.textContent || "").trim()')
+        return txt.length > 0 ? txt : false
+      }, 10000)
       expect(h1.length).to.be.greaterThan(0)
     })
   }
