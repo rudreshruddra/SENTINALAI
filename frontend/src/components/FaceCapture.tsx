@@ -1,6 +1,7 @@
 import { AlertCircle, Camera, RefreshCw, UserCheck, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { SecureImage } from './SecureImage'
 
 export function FaceCapture({
   previewUrl,
@@ -121,7 +122,16 @@ export function FaceCapture({
   return (
     <div className="flex items-center gap-3">
       {previewUrl ? (
-        <img src={previewUrl} alt="Captured face" className="h-12 w-12 shrink-0 rounded-full border-2 border-lime object-cover" />
+        <SecureImage
+          src={previewUrl}
+          alt="Captured face"
+          className="h-12 w-12 shrink-0 rounded-full border-2 border-lime object-cover"
+          fallback={
+            <div className="grid h-12 w-12 shrink-0 place-items-center rounded-full border border-dashed border-cyan/50 bg-cyan/10 text-cyan">
+              <Camera size={18} />
+            </div>
+          }
+        />
       ) : (
         <div className="grid h-12 w-12 shrink-0 place-items-center rounded-full border border-dashed border-cyan/50 bg-cyan/10 text-cyan">
           <Camera size={18} />

@@ -3,6 +3,7 @@ import { AlertCircle, CheckCircle2, Pencil, Plus, ShieldCheck, Trash2, Users } f
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { FaceCapture } from '../components/FaceCapture'
+import { SecureImage } from '../components/SecureImage'
 import { API_ORIGIN, api, apiError } from '../lib/api'
 
 type Contact = { id: number; name: string; phone: string; relationship: string; face_path?: string }
@@ -145,8 +146,8 @@ export function Contacts() {
         {contacts.data?.map((contact) => (
           <article key={contact.id} className="glass flex items-center gap-4 rounded-xl p-4">
             {contact.face_path ? (
-              <img
-                src={`${API_ORIGIN}${contact.face_path}`}
+              <SecureImage
+                src={contact.face_path}
                 alt={contact.name}
                 className="h-12 w-12 shrink-0 rounded-full border-2 border-lime/60 object-cover"
               />

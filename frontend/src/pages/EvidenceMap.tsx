@@ -18,7 +18,8 @@ import {
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
-import { API_ORIGIN, api, apiError } from '../lib/api'
+import { SecureImage } from '../components/SecureImage'
+import { api, apiError } from '../lib/api'
 
 type Incident = {
   id: number
@@ -573,8 +574,8 @@ export function EvidenceMap() {
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex items-center gap-3">
                           {person.face_path ? (
-                            <img
-                              src={`${API_ORIGIN}${person.face_path}`}
+                            <SecureImage
+                              src={person.face_path}
                               alt={person.name}
                               className={`h-11 w-11 rounded-full border object-cover ${isRevoked ? 'border-coral/40 grayscale' : 'border-cyan/50'}`}
                             />

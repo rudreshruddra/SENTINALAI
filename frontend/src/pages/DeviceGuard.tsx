@@ -23,6 +23,7 @@ import { useEffect, useState } from 'react'
 import { FaceCapture } from '../components/FaceCapture'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { PowerOffShieldCard } from '../components/PowerOffShieldCard'
+import { SecureImage } from '../components/SecureImage'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
 
 type GuardConfig = {
@@ -820,7 +821,7 @@ export function DeviceGuard() {
                   className="flex items-center gap-2 rounded-full border border-cyan/35 bg-cyan/10 px-3 py-1 text-xs text-cyan hover:bg-cyan/20"
                 >
                   {member.face_path && (
-                    <img src={`${API_ORIGIN}${member.face_path}`} alt={member.name} className="h-5 w-5 rounded-full object-cover" />
+                    <SecureImage src={member.face_path} alt={member.name} className="h-5 w-5 rounded-full object-cover" />
                   )}
                   <span>{member.name}</span>
                 </button>
@@ -885,7 +886,16 @@ export function DeviceGuard() {
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
                       {g.face_path ? (
-                        <img src={`${API_ORIGIN}${g.face_path}`} alt={g.name} className="h-11 w-11 shrink-0 rounded-full border border-lime/50 object-cover" />
+                        <SecureImage
+                          src={g.face_path}
+                          alt={g.name}
+                          className="h-11 w-11 shrink-0 rounded-full border border-lime/50 object-cover"
+                          fallback={
+                            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10 text-slate-300">
+                              <UserCheck size={18} />
+                            </span>
+                          }
+                        />
                       ) : (
                         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white/10 text-slate-300">
                           <UserCheck size={18} />
@@ -1128,7 +1138,7 @@ export function DeviceGuard() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     {log.enrolled_face_path && (
-                      <img src={`${API_ORIGIN}${log.enrolled_face_path}`} alt={log.actor} className="h-8 w-8 rounded-full border border-cyan/50 object-cover" />
+                      <SecureImage src={log.enrolled_face_path} alt={log.actor} className="h-8 w-8 rounded-full border border-cyan/50 object-cover" />
                     )}
                     <span
                       className={`h-2 w-2 rounded-full ${
