@@ -380,6 +380,7 @@ async def record_power_event(body: PowerEventIn, background: BackgroundTasks, us
         "shutdown_attempt": "Power-off / app exit detected while guarded",
         "boot_resume": "Device restarted — Guard Lock re-engaged",
         "test_shutdown": "Power-off tamper shield test recorded",
+        "silent_sos": "Silent SOS activated — live GPS & Guardian alert triggered",
     }
     title = title_map.get(body.event_type, "Device power state alert")
     sev = "medium" if body.event_type == "test_shutdown" else "high"

@@ -3,6 +3,7 @@ import { CheckCircle2, CircleAlert, Copy, ExternalLink, MapPin, MessageCircle, R
 import { useCallback, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
+import { SosAndPermissionsHub } from '../components/SosAndPermissionsHub'
 import { useRealtime } from '../hooks/useRealtime'
 import { api } from '../lib/api'
 
@@ -144,6 +145,8 @@ export function SafetyCenter() {
           </div>
         </article>
       </section>
+
+      <SosAndPermissionsHub />
 
       <section className="mt-5 rounded-lg border border-lime/35 bg-lime/10 p-6">
         <div className="flex flex-wrap items-start justify-between gap-5">

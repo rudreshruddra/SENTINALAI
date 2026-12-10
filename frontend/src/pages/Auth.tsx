@@ -27,7 +27,8 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const [mode, setMode] = useState<AuthMode>(initialMode)
-  const [email, setEmail] = useState(params.get('email') ?? '')
+  const rememberedEmail = typeof window !== 'undefined' ? localStorage.getItem('sentinel_last_email') || '' : ''
+  const [email, setEmail] = useState(params.get('email') ?? (initialMode === 'login' ? rememberedEmail : ''))
   const [fullName, setFullName] = useState('')
   const [password, setPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
@@ -53,6 +54,8 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
 
   const completeSignIn = (token: string, user?: SessionUser) => {
     saveSession(token, user)
+    localStorage.setItem('sentinel_device_has_account', 'true')
+    if (user?.email) localStorage.setItem('sentinel_last_email', user.email)
     navigate(user?.is_admin ? '/admin' : '/app', { replace: true })
   }
 
@@ -194,6 +197,23 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
               ? `Enter the 6-digit code sent to ${email} and choose a new password.`
               : 'Enter your official account email and we will send a 6-digit recovery code.')}
         </p>
+
+        {mode === 'login' && rememberedEmail && (
+          <div className="mt-4 flex items-center justify-between gap-2 rounded-lg border border-lime/35 bg-lime/10 px-3 py-2 text-xs text-lime">
+            <span>Device linked to <strong>{rememberedEmail}</strong></span>
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.removeItem('sentinel_last_email')
+                localStorage.removeItem('sentinel_device_has_account')
+                setEmail('')
+              }}
+              className="rounded border border-lime/40 px-2 py-0.5 text-[10px] hover:bg-lime/20"
+            >
+              Switch
+            </button>
+          </div>
+        )}
 
         {config.data?.allowed_domains?.length ? (
           <div className="mt-4 rounded-md border border-cyan/30 bg-cyan/5 px-3 py-2 text-xs text-slate-300">
