@@ -35,10 +35,10 @@ INTRO_MESSAGE = (
 
 
 class AIService:
-    async def ask(self, message: str, score: int, history: list | None = None) -> str:
+    async def ask(self, message: str, score: int, history: list | None = None, *, local_override: str | None = None) -> str:
         settings = get_settings()
         if not settings.openrouter_api_key:
-            return self._local_guidance(message, score)
+            return local_override if local_override is not None else self._local_guidance(message, score)
 
         messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
         for turn in (history or [])[-10:]:
@@ -67,7 +67,7 @@ class AIService:
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
             logger.warning("OpenRouter request failed; using local guidance: %s", error)
 
-        return self._local_guidance(message, score)
+        return local_override if local_override is not None else self._local_guidance(message, score)
 
     async def live_briefing(self, snapshot: dict, score: int) -> str:
         question = (
@@ -78,10 +78,6 @@ class AIService:
             f"Trusted contacts: {snapshot['contacts_count']}. Recent events: {snapshot['event_context']}. "
             f"State what is known, what is unknown, and the single best next action."
         )
-        settings = get_settings()
-        if settings.openrouter_api_key:
-            return await self.ask(question, score)
-
         score_label = "strong" if score >= 80 else "needs attention" if score >= 50 else "needs prompt review"
         known = [
             f"Security score: {score}/100 ({score_label}).",
@@ -91,13 +87,14 @@ class AIService:
             f"Recent events: {snapshot['event_context']}",
         ]
         gaps = snapshot.get("gaps") or ["No critical visibility gaps detected in your current workspace."]
-        return (
+        local_reading = (
             "WHAT IS KNOWN RIGHT NOW:\n"
             + "\n".join(f"• {line}" for line in known)
             + "\n\nWHAT IS MISSING / UNKNOWN:\n"
             + "\n".join(f"• {gap}" for gap in gaps)
             + f"\n\nSINGLE BEST NEXT ACTION:\n• {snapshot['next_action']}"
         )
+        return await self.ask(question, score, local_override=local_reading)
 
     @staticmethod
     def _local_guidance(message: str, score: int) -> str:
