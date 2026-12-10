@@ -341,38 +341,60 @@ export function DeviceGuard() {
     onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not delete person record.') }),
   })
 
+  const [pinningPerson, setPinningPerson] = useState<string | null>(null)
+
   const pinVenueForGrant = (personName: string) => {
     if (!('geolocation' in navigator)) {
       setFeedback({ kind: 'err', text: 'GPS location is not supported in this browser.' })
       return
     }
+    setPinningPerson(personName)
     setFeedback({ kind: 'ok', text: `Pinning current GPS venue for ${personName}...` })
+
+    const saveVenuePos = async (pos: GeolocationPosition) => {
+      try {
+        const range = draft?.move_range_meters || 200
+        await api.post('/guard/anchor', {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy_meters: Math.round(pos.coords.accuracy || 0),
+          label: personName,
+        })
+        await api.post('/geofences', {
+          name: personName,
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          radius_meters: range,
+          enabled: true,
+        })
+        setFeedback({
+          kind: 'ok',
+          text: `Pinned live GPS venue (${pos.coords.latitude.toFixed(4)}, ${pos.coords.longitude.toFixed(4)} · ${range}m) for ${personName}. View it in Evidence & Map or Live Protection.`,
+        })
+        void client.invalidateQueries({ queryKey: ['guard'] })
+        void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+        void client.invalidateQueries({ queryKey: ['geofences'] })
+        void client.invalidateQueries({ queryKey: ['live-context'] })
+      } catch (err) {
+        setFeedback({ kind: 'err', text: apiError(err, 'Could not save venue for this person.') })
+      } finally {
+        setPinningPerson(null)
+      }
+    }
+
     navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          await api.post('/guard/anchor', {
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            accuracy_meters: Math.round(pos.coords.accuracy || 0),
-            label: personName,
-          })
-          await api.post('/geofences', {
-            name: personName,
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            radius_meters: draft?.move_range_meters || 200,
-            enabled: true,
-          })
-          setFeedback({ kind: 'ok', text: `Saved live GPS venue (${draft?.move_range_meters || 200}m range) for ${personName}.` })
-          void client.invalidateQueries({ queryKey: ['guard'] })
-          void client.invalidateQueries({ queryKey: ['guard-map-status'] })
-          void client.invalidateQueries({ queryKey: ['geofences'] })
-        } catch (err) {
-          setFeedback({ kind: 'err', text: apiError(err, 'Could not save venue for this person.') })
-        }
+      saveVenuePos,
+      () => {
+        navigator.geolocation.getCurrentPosition(
+          saveVenuePos,
+          () => {
+            setPinningPerson(null)
+            setFeedback({ kind: 'err', text: 'Allow Location permission in your browser/device settings to pin a GPS venue.' })
+          },
+          { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
+        )
       },
-      () => setFeedback({ kind: 'err', text: 'Allow Location permission in your browser to pin a venue.' }),
-      { enableHighAccuracy: true, timeout: 10000 },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 },
     )
   }
 
@@ -875,6 +897,16 @@ export function DeviceGuard() {
                           <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${g.active ? 'bg-lime/15 text-lime' : 'bg-white/10 text-slate-400'}`}>
                             {g.active ? 'ACTIVE' : 'REVOKED'}
                           </span>
+                          {g.active && guard.data?.anchor_lat && guard.data?.anchor_label === g.name && (
+                            <a
+                              href={`https://www.openstreetmap.org/?mlat=${guard.data.anchor_lat}&mlon=${guard.data.anchor_lon}#map=16/${guard.data.anchor_lat}/${guard.data.anchor_lon}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-full border border-cyan/40 bg-cyan/15 px-2 py-0.5 text-[10px] font-semibold text-cyan hover:bg-cyan/25"
+                            >
+                              <MapPin size={10} /> Venue pinned · {guard.data.move_range_meters}m
+                            </a>
+                          )}
                         </div>
                         <p className="mt-0.5 text-xs text-slate-400">
                           {g.relationship || 'Guest'} · {g.last_used_at ? `Last used ${new Date(g.last_used_at).toLocaleString()}` : 'Never used'}
@@ -940,10 +972,11 @@ export function DeviceGuard() {
                         <>
                           <button
                             type="button"
+                            disabled={pinningPerson === g.name}
                             onClick={() => pinVenueForGrant(g.name)}
-                            className="inline-flex items-center gap-1 rounded-md border border-cyan/40 bg-cyan/10 px-2.5 py-1 text-[11px] font-medium text-cyan hover:bg-cyan/20"
+                            className="inline-flex items-center gap-1 rounded-md border border-cyan/40 bg-cyan/10 px-2.5 py-1 text-[11px] font-medium text-cyan hover:bg-cyan/20 disabled:opacity-50"
                           >
-                            <MapPin size={12} /> Pin GPS Venue
+                            <MapPin size={12} /> {pinningPerson === g.name ? 'Pinning GPS...' : 'Pin GPS Venue'}
                           </button>
                           <button
                             type="button"

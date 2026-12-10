@@ -785,9 +785,20 @@ async def upload_incident(background: BackgroundTasks, file: UploadFile = File(.
                           device_label: str = Form(""), latitude: str = Form(""), longitude: str = Form(""), alarm: bool = Form(False),
                           user: User = Depends(current_user), db: Session = Depends(get_db)):
     content_type = (file.content_type or "").split(";")[0].strip().lower()
+    data = await file.read()
+    if content_type in {"", "application/octet-stream"} and data:
+        if data[:3] == b"\xff\xd8\xff":
+            content_type = "image/jpeg"
+        elif data[:8] == b"\x89PNG\r\n\x1a\n":
+            content_type = "image/png"
+        elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            content_type = "image/webp"
+        elif data[:4] == b"\x1a\x45\xdf\xa3":
+            content_type = "video/webm"
+        elif data[4:8] == b"ftyp":
+            content_type = "video/mp4"
     if kind not in {"photo", "video"} or content_type not in EVIDENCE_TYPES:
         raise HTTPException(415, "Evidence must be a JPEG/PNG/WebP photo or a WebM/MP4 video.")
-    data = await file.read()
     if not data: raise HTTPException(400, "Evidence file is empty.")
     if len(data) > MAX_EVIDENCE_BYTES: raise HTTPException(413, "Evidence file is too large.")
     folder = Path(get_settings().evidence_dir); folder.mkdir(parents=True, exist_ok=True)

@@ -40,10 +40,15 @@ export function FaceCapture({
         return
       }
       try {
-        const nextStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 720 } },
-          audio: false,
-        })
+        let nextStream: MediaStream
+        try {
+          nextStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 720 } },
+            audio: false,
+          })
+        } catch {
+          nextStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+        }
         if (cancelled) {
           nextStream.getTracks().forEach((t) => t.stop())
           return
@@ -69,21 +74,47 @@ export function FaceCapture({
       setError('Camera is still starting. Wait a moment and tap Capture Face again.')
       return
     }
+    const vw = video.current.videoWidth
+    const vh = video.current.videoHeight
+    const maxDim = 960
+    const scale = Math.min(1, maxDim / Math.max(vw, vh))
     const canvas = document.createElement('canvas')
-    canvas.width = video.current.videoWidth
-    canvas.height = video.current.videoHeight
-    canvas.getContext('2d')?.drawImage(video.current, 0, 0)
+    canvas.width = Math.max(1, Math.round(vw * scale))
+    canvas.height = Math.max(1, Math.round(vh * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) {
+      setError('Could not initialize camera canvas. Please retry.')
+      return
+    }
+    ctx.drawImage(video.current, 0, 0, canvas.width, canvas.height)
+
+    const finalize = (blob: Blob) => {
+      const file = new File([blob], 'live-face.jpg', { type: 'image/jpeg' })
+      const url = URL.createObjectURL(file)
+      onCapture(file, url)
+      close()
+    }
+
     canvas.toBlob(
       (blob) => {
-        if (blob) {
-          const file = new File([blob], 'live-face.jpg', { type: 'image/jpeg' })
-          const url = URL.createObjectURL(blob)
-          onCapture(file, url)
+        if (blob && blob.size > 0) {
+          finalize(blob)
+          return
         }
-        close()
+        // Android WebView fallback via dataURL when toBlob returns null/empty
+        try {
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.88)
+          const b64 = dataUrl.split(',')[1] || ''
+          const bin = atob(b64)
+          const bytes = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+          finalize(new Blob([bytes], { type: 'image/jpeg' }))
+        } catch {
+          setError('Could not encode captured photo. Please try again.')
+        }
       },
       'image/jpeg',
-      0.9,
+      0.88,
     )
   }
 

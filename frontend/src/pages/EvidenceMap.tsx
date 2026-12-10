@@ -185,27 +185,55 @@ export function EvidenceMap() {
     }
     setCapturing(kind)
     let stream: MediaStream | null = null
+    let mountedVideo: HTMLVideoElement | null = null
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      })
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 720 } },
+          audio: false,
+        })
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+      }
       const video = document.createElement('video')
       video.srcObject = stream
       video.muted = true
       video.playsInline = true
+      video.setAttribute('playsinline', 'true')
+      // Mount off-screen in DOM so Android WebView hardware decoder paints live frames
+      video.style.cssText = 'position:fixed;bottom:0;right:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1;'
+      document.body.appendChild(video)
+      mountedVideo = video
       await video.play()
+      // Wait for real decoded dimensions & camera auto-exposure settle
+      for (let w = 0; w < 30; w++) {
+        if (video.readyState >= 2 && video.videoWidth > 0) break
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+
       const loc = await readBrowserGps()
       let blob: Blob | null = null
       let filename = kind === 'photo' ? 'evidence-photo.jpg' : 'evidence-video.webm'
 
       if (kind === 'photo') {
-        await new Promise((r) => setTimeout(r, 350))
+        await new Promise((r) => setTimeout(r, 400))
+        const vw = video.videoWidth || 640
+        const vh = video.videoHeight || 480
+        const scale = Math.min(1, 960 / Math.max(vw, vh))
         const canvas = document.createElement('canvas')
-        canvas.width = video.videoWidth || 640
-        canvas.height = video.videoHeight || 480
+        canvas.width = Math.max(1, Math.round(vw * scale))
+        canvas.height = Math.max(1, Math.round(vh * scale))
         canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
         blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88))
+        if (!blob || blob.size === 0) {
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.88)
+          const b64 = dataUrl.split(',')[1] || ''
+          const bin = atob(b64)
+          const bytes = new Uint8Array(bin.length)
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+          blob = new Blob([bytes], { type: 'image/jpeg' })
+        }
       } else if (typeof MediaRecorder !== 'undefined') {
         const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
           ? 'video/webm;codecs=vp8'
@@ -244,6 +272,7 @@ export function EvidenceMap() {
     } catch (err) {
       setError(apiError(err, 'Could not capture live camera evidence. Allow camera permission and try again.'))
     } finally {
+      if (mountedVideo && mountedVideo.parentNode) mountedVideo.parentNode.removeChild(mountedVideo)
       stream?.getTracks().forEach((t) => t.stop())
       setCapturing(null)
     }
