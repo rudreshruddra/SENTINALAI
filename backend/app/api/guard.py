@@ -363,6 +363,44 @@ async def record_incident_note(body: IncidentNoteIn, background: BackgroundTasks
                        background=background, email=guard.email_alerts, notify_admins=True, extra={"incident_id": incident.id})
     return incident_payload(incident)
 
+class PowerEventIn(BaseModel):
+    event_type: str = Field(default="shutdown_attempt", max_length=40)
+    actor: str = Field(default="Locked / Unverified session", max_length=120)
+    device_label: str = Field(default="Protected device", max_length=160)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    battery_percent: int | None = Field(default=None, ge=0, le=100)
+
+@router.post("/power-event")
+async def record_power_event(body: PowerEventIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    guard = guard_for(db, user)
+    loc_str = f" at GPS ({body.latitude:.5f}, {body.longitude:.5f})" if body.latitude is not None and body.longitude is not None else ""
+    batt_str = f" · Battery {body.battery_percent}%" if body.battery_percent is not None else ""
+    title_map = {
+        "shutdown_attempt": "Power-off / app exit detected while guarded",
+        "boot_resume": "Device restarted — Guard Lock re-engaged",
+        "test_shutdown": "Power-off tamper shield test recorded",
+    }
+    title = title_map.get(body.event_type, "Device power state alert")
+    sev = "medium" if body.event_type == "test_shutdown" else "high"
+    incident = IntrusionIncident(
+        user_id=user.id,
+        kind="power",
+        attempts=1,
+        device_label=f"{body.device_label} ({body.actor}){batt_str}"[:160],
+        latitude=str(body.latitude)[:32] if body.latitude is not None else "",
+        longitude=str(body.longitude)[:32] if body.longitude is not None else "",
+        alarm_triggered=body.event_type != "test_shutdown",
+    )
+    db.add(incident); db.commit(); db.refresh(incident)
+    await record_event(
+        db, user, title, sev,
+        f"{body.actor} triggered '{body.event_type}' on {body.device_label}{loc_str}{batt_str}. Last-gasp telemetry preserved.",
+        background=background, email=guard.email_alerts, notify_admins=True,
+        extra={"incident_id": incident.id, "event_type": body.event_type},
+    )
+    return {"ok": True, "incident_id": incident.id, "event_type": body.event_type, "recorded_at": now().isoformat()}
+
 @router.get("/grants")
 def list_grants(user: User = Depends(current_user), db: Session = Depends(get_db)):
     grants = db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id).order_by(AccessGrant.created_at.desc())).all()

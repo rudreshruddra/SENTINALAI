@@ -22,6 +22,7 @@ import {
 import { useEffect, useState } from 'react'
 import { FaceCapture } from '../components/FaceCapture'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
+import { PowerOffShieldCard } from '../components/PowerOffShieldCard'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
 
 type GuardConfig = {
@@ -1135,6 +1136,9 @@ export function DeviceGuard() {
           )}
         </div>
       </section>
+
+      {/* Power-Off & Anti-Shutdown Shield */}
+      <PowerOffShieldCard guardEnabled={Boolean(guard.data?.enabled)} />
 
       {/* Evidence Preview Modal */}
       {preview && (
