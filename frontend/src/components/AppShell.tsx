@@ -334,7 +334,24 @@ export function AppShell() {
   }, [client, guestSession, handoffSession, locked])
 
   const onRealtime = useCallback(
-    (payload: { type: string; title?: string; description?: string; severity?: string }) => {
+    (payload: { type: string; title?: string; description?: string; severity?: string; path?: string }) => {
+      if (payload.type === 'state_sync') {
+        void client.invalidateQueries({ queryKey: ['guard'] })
+        void client.invalidateQueries({ queryKey: ['guard-grants'] })
+        void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+        void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+        void client.invalidateQueries({ queryKey: ['guard-logs'] })
+        void client.invalidateQueries({ queryKey: ['dashboard'] })
+        void client.invalidateQueries({ queryKey: ['devices'] })
+        void client.invalidateQueries({ queryKey: ['contacts'] })
+        void client.invalidateQueries({ queryKey: ['geofences'] })
+        void client.invalidateQueries({ queryKey: ['alerts'] })
+        void client.invalidateQueries({ queryKey: ['activity'] })
+        void client.invalidateQueries({ queryKey: ['live-context'] })
+        void client.invalidateQueries({ queryKey: ['me'] })
+        void client.invalidateQueries({ queryKey: ['prefs'] })
+        return
+      }
       if (payload.type === 'security_alert' || payload.type === 'admin_alert') {
         void client.invalidateQueries({ queryKey: ['alerts'] })
         void client.invalidateQueries({ queryKey: ['dashboard'] })

@@ -12,6 +12,7 @@ from app.api.auth import router as auth_router
 from app.api.guard import router as guard_router
 from app.api.routes import router as core_router
 from app.core.config import BACKEND_DIR, get_settings
+from app.core.security import websocket_user_id
 from app.database import ensure_schema
 from app.services.realtime import hub
 
@@ -43,6 +44,58 @@ app.add_middleware(
 uploads_dir = BACKEND_DIR / "uploads"
 uploads_dir.mkdir(parents=True, exist_ok=True)
 app.mount("/uploads", StaticFiles(directory=str(uploads_dir)), name="uploads")
+
+@app.middleware("http")
+async def live_cross_device_sync(request: Request, call_next):
+    response = await call_next(request)
+    if (
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and response.status_code < 400
+        and request.url.path.startswith("/api/v1/")
+        and not request.url.path.startswith("/api/v1/auth/")
+        and request.url.path not in {"/api/v1/browser/sync", "/api/v1/guard/logs"}
+    ):
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+            uid = websocket_user_id(token)
+            if uid:
+                await hub.publish(
+                    uid,
+                    {
+                        "type": "state_sync",
+                        "path": request.url.path,
+                        "method": request.method,
+                        "ts": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
+    return response
+
+@app.middleware("http")
+async def live_cross_device_sync(request: Request, call_next):
+    response = await call_next(request)
+    if (
+        request.method in {"POST", "PUT", "PATCH", "DELETE"}
+        and response.status_code < 400
+        and request.url.path.startswith("/api/v1/")
+        and not request.url.path.startswith("/api/v1/auth/")
+        and request.url.path not in {"/api/v1/browser/sync", "/api/v1/guard/logs"}
+    ):
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:].strip()
+            uid = websocket_user_id(token)
+            if uid:
+                await hub.publish(
+                    uid,
+                    {
+                        "type": "state_sync",
+                        "path": request.url.path,
+                        "method": request.method,
+                        "ts": datetime.now(timezone.utc).isoformat(),
+                    },
+                )
+    return response
 
 @app.exception_handler(Exception)
 async def unhandled(_: Request, exc: Exception):
