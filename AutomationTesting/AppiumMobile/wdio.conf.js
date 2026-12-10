@@ -6,7 +6,9 @@ const screenshotsDir = path.resolve(__dirname, 'screenshots')
 
 exports.config = {
   runner: 'local',
+  hostname: '127.0.0.1',
   port: 4723,
+  path: '/',
   specs: ['./tests/android.e2e.test.js'],
   maxInstances: 1,
   capabilities: [
@@ -16,7 +18,9 @@ exports.config = {
       'appium:appPackage': 'com.praneethpw.sentinelai',
       'appium:appActivity': '.MainActivity',
       'appium:app': process.env.APK_PATH || path.resolve(__dirname, '..', '..', 'frontend', 'android', 'app', 'build', 'outputs', 'apk', 'debug', 'app-debug.apk'),
+      'appium:noReset': true,
       'appium:autoGrantPermissions': true,
+      'appium:disableWindowAnimation': true,
       'appium:uiautomator2ServerLaunchTimeout': 90000,
       'appium:adbExecTimeout': 60000,
       'appium:newCommandTimeout': 120,
