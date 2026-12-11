@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.config import BACKEND_DIR, get_settings
 from app.core.security import current_user, hash_password, verify_password
 from app.database import get_db
-from app.models import AccessGrant, AccessLog, Geofence, GuardSettings, IntrusionIncident, TrustedContact, User, UserProfile
+from app.models import AccessGrant, AccessLog, Geofence, GuardSettings, IntrusionIncident, TrustedContact, UnknownPerson, User, UserProfile
 from app.services.face import check_face_readability, compute_face_signature, face_similarity, is_same_face
 from app.services.notify import record_event
 
@@ -38,6 +38,7 @@ class GuardSettingsIn(BaseModel):
     lock_on_open: bool = True
     lock_on_move: bool = True
     move_range_meters: int = Field(default=200, ge=25, le=50000)
+    screen_record_enabled: bool = False
     password: str | None = Field(default=None, max_length=128)
 
 class GrantIn(BaseModel):
@@ -109,7 +110,8 @@ def guard_payload(guard: GuardSettings) -> dict:
             "email_alerts": guard.email_alerts, "lock_on_open": guard.lock_on_open, "lock_on_move": bool(guard.lock_on_move),
             "move_range_meters": guard.move_range_meters or 200, "anchor_lat": guard.anchor_lat or "", "anchor_lon": guard.anchor_lon or "",
             "anchor_accuracy": guard.anchor_accuracy or 0, "anchor_label": guard.anchor_label or "",
-            "anchor_updated_at": guard.anchor_updated_at, "failed_streak": guard.failed_streak}
+            "anchor_updated_at": guard.anchor_updated_at, "screen_record_enabled": bool(guard.screen_record_enabled),
+            "failed_streak": guard.failed_streak}
 
 def _check_not_owner_or_duplicate_face(db: Session, user: User, sig: str, *, exclude_grant_id: int | None = None) -> None:
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
@@ -129,9 +131,74 @@ def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> floa
     return 2 * 6_371_000 * asin(sqrt(sin((rlat2 - rlat1) / 2) ** 2 + cos(rlat1) * cos(rlat2) * sin((rlon2 - rlon1) / 2) ** 2))
 
 def incident_payload(item: IntrusionIncident) -> dict:
-    return {"id": item.id, "kind": item.kind, "attempts": item.attempts, "has_evidence": bool(item.evidence_file), "content_type": item.content_type,
+    return {"id": item.id, "unknown_person_id": item.unknown_person_id, "kind": item.kind, "app_name": item.app_name or "",
+            "attempts": item.attempts, "has_evidence": bool(item.evidence_file), "content_type": item.content_type,
             "device_label": item.device_label, "latitude": item.latitude, "longitude": item.longitude, "alarm_triggered": item.alarm_triggered,
             "reviewed": item.reviewed, "created_at": item.created_at}
+
+
+def _authorized_face_match(db: Session, user: User, captured_sig: str) -> str | None:
+    """Returns 'Owner' or the authorised AccessGrant actor name if the face matches an allowed user."""
+    if not captured_sig:
+        return None
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    owner_sig = (profile.face_signature if profile else "") or ""
+    if owner_sig and (is_same_face(captured_sig, owner_sig) or face_similarity(captured_sig, owner_sig) >= 0.45):
+        return "Owner"
+    for grant in active_grants(db, user):
+        if grant.face_signature and (is_same_face(captured_sig, grant.face_signature) or face_similarity(captured_sig, grant.face_signature) >= 0.48):
+            return grant.name
+    return None
+
+
+def match_or_create_unknown_person(
+    db: Session,
+    user: User,
+    image_bytes: bytes,
+    sample_filename: str,
+) -> UnknownPerson:
+    """Compare face against all previously seen Unknown Users for this owner,
+    returning the existing folder if seen before (even days later or out-of-order),
+    or creating Unknown User N if new."""
+    sig = compute_face_signature(image_bytes)
+    existing = db.scalars(
+        select(UnknownPerson).where(UnknownPerson.user_id == user.id).order_by(UnknownPerson.id.asc())
+    ).all()
+    best_person: UnknownPerson | None = None
+    best_score = 0.0
+    if sig:
+        for person in existing:
+            if not person.face_signature:
+                continue
+            score = face_similarity(sig, person.face_signature)
+            if is_same_face(sig, person.face_signature) or score >= 0.46:
+                if score >= best_score:
+                    best_score = score
+                    best_person = person
+    if best_person is not None:
+        best_person.last_seen_at = now()
+        best_person.total_sightings = (best_person.total_sightings or 0) + 1
+        if not best_person.sample_photo_file and sample_filename:
+            best_person.sample_photo_file = sample_filename
+        db.flush()
+        return best_person
+
+    next_index = len(existing) + 1
+    existing_labels = {p.label for p in existing}
+    while f"Unknown User {next_index}" in existing_labels:
+        next_index += 1
+    person = UnknownPerson(
+        user_id=user.id,
+        label=f"Unknown User {next_index}",
+        face_signature=sig,
+        sample_photo_file=sample_filename,
+        total_sightings=1,
+        first_seen_at=now(),
+        last_seen_at=now(),
+    )
+    db.add(person)
+    db.flush()
+    return person
 
 def evidence_path(item: IntrusionIncident) -> Path:
     return Path(get_settings().evidence_dir) / item.evidence_file
@@ -804,17 +871,20 @@ async def upload_incident(background: BackgroundTasks, file: UploadFile = File(.
     folder = Path(get_settings().evidence_dir); folder.mkdir(parents=True, exist_ok=True)
     filename = f"{user.id}-{uuid4().hex}.{EVIDENCE_TYPES[content_type]}"
     (folder / filename).write_bytes(data)
-    incident = IntrusionIncident(user_id=user.id, kind=kind, attempts=attempts, evidence_file=filename, content_type=content_type,
-                                 device_label=device_label[:160], latitude=latitude[:32], longitude=longitude[:32], alarm_triggered=alarm)
+    person = match_or_create_unknown_person(db, user, data, filename) if kind == "photo" else None
+    incident = IntrusionIncident(user_id=user.id, unknown_person_id=person.id if person else None, kind=kind, attempts=attempts,
+                                 evidence_file=filename, content_type=content_type, device_label=device_label[:160],
+                                 latitude=latitude[:32], longitude=longitude[:32], alarm_triggered=alarm)
     db.add(incident); db.commit(); db.refresh(incident)
     guard = guard_for(db, user)
     what = "photo" if kind == "photo" else "short video"
+    who_tag = f" ({person.label})" if person else ""
     location = f" Approximate location: {latitude}, {longitude}." if latitude and longitude else ""
     attachments = [(f"intruder-{incident.id}.{EVIDENCE_TYPES[content_type]}", data, content_type)] if len(data) <= 15_000_000 else None
-    await record_event(db, user, f"Intruder {what} captured", "high",
-                       f"After {attempts} wrong PIN attempts on {device_label or 'your device'}, SentinelAI captured a {what} of the person trying to unlock it.{location}",
+    await record_event(db, user, f"Intruder {what} captured{who_tag}", "high",
+                       f"After {attempts} wrong PIN attempts on {device_label or 'your device'}, SentinelAI captured a {what} of {person.label if person else 'the person'} trying to unlock it.{location}",
                        background=background, email=guard.email_alerts, notify_admins=True, attachments=attachments,
-                       action="Open Device Guard in SentinelAI to review the evidence.", extra={"incident_id": incident.id})
+                       action="Open Unknown Persons or Evidence & Map in SentinelAI to review.", extra={"incident_id": incident.id, "unknown_person_id": person.id if person else None})
     return incident_payload(incident)
 
 @router.get("/incidents")
@@ -888,9 +958,11 @@ async def upload_log_face(
                 actions.append({"at": now().isoformat(), "page": "Owner Face Security", "action": f"NON-OWNER FACE DETECTED ON OWNER PIN ({pct}% match) — photo & GPS saved"})
                 log.actions_json = json.dumps(actions)
                 guard = guard_for(db, user)
+                person = match_or_create_unknown_person(db, user, data, filename)
                 owner_inc = IntrusionIncident(
-                    user_id=user.id, kind="photo", attempts=0, evidence_file=filename, content_type=content_type,
-                    device_label=f"Non-owner used Owner PIN ({pct}% match) · {log.device_label or 'Device'}"[:160],
+                    user_id=user.id, unknown_person_id=person.id, kind="photo", app_name="SentinelAI", attempts=0,
+                    evidence_file=filename, content_type=content_type,
+                    device_label=f"{person.label} used Owner PIN ({pct}% match) · {log.device_label or 'Device'}"[:160],
                     latitude=latitude[:32], longitude=longitude[:32],
                     alarm_triggered=False,
                 )
@@ -898,12 +970,12 @@ async def upload_log_face(
                 db.flush()
                 loc_text = f" GPS: {latitude}, {longitude}." if latitude and longitude else ""
                 await record_event(
-                    db, user, "Non-Owner Face Detected Using Owner PIN", "critical",
-                    f"Someone unlocked SentinelAI with your Owner PIN on {log.device_label or 'your device'}, but their live face did not match the enrolled Owner ({pct}% match).{loc_text}",
+                    db, user, f"Non-Owner Face Detected ({person.label}) Using Owner PIN", "critical",
+                    f"Someone unlocked SentinelAI with your Owner PIN on {log.device_label or 'your device'}, but their live face matched folder '{person.label}' instead of the Owner ({pct}% match).{loc_text}",
                     background=background, email=guard.email_alerts, notify_admins=True,
                     attachments=[(f"owner-pin-intruder-{log.id}.{ext}", data, content_type)],
-                    action="Review their captured face photo and GPS location in Evidence & Map, and change your Owner PIN immediately.",
-                    extra={"incident_id": owner_inc.id, "owner_mismatch": True},
+                    action="Review their Unknown Persons folder and Evidence & Map, and change your Owner PIN immediately.",
+                    extra={"incident_id": owner_inc.id, "owner_mismatch": True, "unknown_person_id": person.id},
                 )
     elif log.outcome == "granted" and log.grant_id:
         readable, read_reason = check_face_readability(data)
@@ -1078,32 +1150,34 @@ async def record_device_monitor_snapshot(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """Receives a live background front-camera face capture, compares against Owner Face,
-    and saves non-owner faces directly into Evidence & Threats with the exact app used."""
+    """Receives a live background front-camera face capture, compares against Owner + Active Grants,
+    and saves non-owner faces into Unknown User 1..N folders + Evidence & Threats."""
     content = await file.read()
     if not content or len(content) > MAX_EVIDENCE_BYTES:
         raise HTTPException(400, "Invalid snapshot image")
 
-    # Compare against enrolled owner face if available
-    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
-    owner_sig = (profile.face_signature if profile else "") or ""
     captured_sig = compute_face_signature(content)
-    if owner_sig and captured_sig and is_same_face(captured_sig, owner_sig):
-        return {"ok": True, "is_owner": True, "saved_threat": False}
+    authorized_actor = _authorized_face_match(db, user, captured_sig)
+    if authorized_actor:
+        return {"ok": True, "is_owner": True, "is_non_owner": False, "authorized_actor": authorized_actor, "saved_threat": False}
 
-    # Non-owner face detected! Save evidence photo + create High Threat alert with app name
+    # Non-owner face detected! Match or create Unknown User 1..N folder
     ev_dir = Path(get_settings().evidence_dir)
     ev_dir.mkdir(parents=True, exist_ok=True)
     fname = f"monitor-{user.id}-{uuid4().hex[:10]}.jpg"
     (ev_dir / fname).write_bytes(content)
 
+    person = match_or_create_unknown_person(db, user, content, fname)
+
     inc = IntrusionIncident(
         user_id=user.id,
+        unknown_person_id=person.id,
         kind="photo",
+        app_name=app_name[:120],
         attempts=1,
         evidence_file=fname,
         content_type="image/jpeg",
-        device_label=f"{device_label} (Used: {app_name})",
+        device_label=f"{person.label} · {device_label} (Used: {app_name})"[:160],
         latitude=latitude[:32],
         longitude=longitude[:32],
         alarm_triggered=False,
@@ -1114,13 +1188,183 @@ async def record_device_monitor_snapshot(
     db.refresh(inc)
 
     loc_str = f" · GPS: {latitude}, {longitude}" if (latitude and longitude) else ""
+    guard = guard_for(db, user)
     await record_event(
         db,
         user,
-        f"Non-Owner Face Detected Using {app_name}",
+        f"Non-Owner Face Detected ({person.label}) Using {app_name}",
         "high",
-        f"Live Device Monitor captured a non-owner face while '{app_name}' ({package_name or 'android'}) was open on {device_label}{loc_str}. Saved to Evidence & Map.",
+        f"Live Device Monitor matched '{person.label}' while '{app_name}' ({package_name or 'android'}) was open on {device_label}{loc_str}. Saved to {person.label} folder & Evidence.",
         background=background,
-        email=True,
+        email=guard.email_alerts,
+        extra={"incident_id": inc.id, "unknown_person_id": person.id, "unknown_person_label": person.label},
     )
-    return {"ok": True, "is_owner": False, "saved_threat": True, "incident_id": inc.id}
+    return {
+        "ok": True,
+        "is_owner": False,
+        "is_non_owner": True,
+        "saved_threat": True,
+        "incident_id": inc.id,
+        "unknown_person_id": person.id,
+        "unknown_person_label": person.label,
+    }
+
+
+@router.post("/device-monitor/video")
+async def record_device_monitor_video(
+    background: BackgroundTasks,
+    file: UploadFile = File(...),
+    unknown_person_id: int = Form(0),
+    app_name: str = Form("Screen Activity"),
+    package_name: str = Form(""),
+    device_label: str = Form("Android Device"),
+    latitude: str = Form(""),
+    longitude: str = Form(""),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Receives a background screen-recording or camera video captured while a non-owner was using the phone,
+    and stores it inside that Unknown User's folder under Videos."""
+    content = await file.read()
+    if not content or len(content) > MAX_EVIDENCE_BYTES:
+        raise HTTPException(400, "Invalid video file")
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type not in {"video/mp4", "video/webm"}:
+        content_type = "video/webm" if content[:4] == b"\x1a\x45\xdf\xa3" else "video/mp4"
+    ext = EVIDENCE_TYPES.get(content_type, "mp4")
+
+    person = db.get(UnknownPerson, unknown_person_id) if unknown_person_id else None
+    if person and person.user_id != user.id:
+        person = None
+    if not person:
+        # Attach to most recent unknown person for this user if ID omitted
+        person = db.scalar(
+            select(UnknownPerson).where(UnknownPerson.user_id == user.id).order_by(UnknownPerson.last_seen_at.desc())
+        )
+
+    ev_dir = Path(get_settings().evidence_dir)
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"screenrec-{user.id}-{uuid4().hex[:10]}.{ext}"
+    (ev_dir / fname).write_bytes(content)
+
+    inc = IntrusionIncident(
+        user_id=user.id,
+        unknown_person_id=person.id if person else None,
+        kind="video",
+        app_name=app_name[:120],
+        attempts=1,
+        evidence_file=fname,
+        content_type=content_type,
+        device_label=f"{person.label if person else 'Non-Owner'} Screen Video ({app_name}) · {device_label}"[:160],
+        latitude=latitude[:32],
+        longitude=longitude[:32],
+        alarm_triggered=False,
+        reviewed=False,
+    )
+    db.add(inc)
+    db.commit()
+    db.refresh(inc)
+
+    who = person.label if person else "Non-Owner"
+    await record_event(
+        db,
+        user,
+        f"Screen Recording Saved ({who}) · {app_name}",
+        "high",
+        f"Saved background screen activity video for {who} while using {app_name} ({package_name or 'android'}) on {device_label}.",
+        background=background,
+        extra={"incident_id": inc.id, "unknown_person_id": person.id if person else None},
+    )
+    return {"ok": True, "incident_id": inc.id, "unknown_person_id": person.id if person else None}
+
+
+@router.get("/unknown-users")
+def list_unknown_users(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    people = db.scalars(
+        select(UnknownPerson).where(UnknownPerson.user_id == user.id).order_by(UnknownPerson.last_seen_at.desc())
+    ).all()
+    incidents = db.scalars(
+        select(IntrusionIncident).where(
+            IntrusionIncident.user_id == user.id,
+            IntrusionIncident.unknown_person_id.is_not(None),
+        ).order_by(IntrusionIncident.created_at.desc())
+    ).all()
+    by_person: dict[int, list[IntrusionIncident]] = {}
+    for inc in incidents:
+        if inc.unknown_person_id:
+            by_person.setdefault(inc.unknown_person_id, []).append(inc)
+
+    folders = []
+    for p in people:
+        items = by_person.get(p.id, [])
+        photos = [incident_payload(i) for i in items if i.kind == "photo"]
+        videos = [incident_payload(i) for i in items if i.kind == "video"]
+        day_map: dict[str, dict] = {}
+        for i in items:
+            dt = aware(i.created_at) or now()
+            day_key = dt.date().isoformat()
+            bucket = day_map.setdefault(day_key, {"date": day_key, "photos": [], "videos": []})
+            if i.kind == "video":
+                bucket["videos"].append(incident_payload(i))
+            else:
+                bucket["photos"].append(incident_payload(i))
+        days = sorted(day_map.values(), key=lambda d: d["date"], reverse=True)
+        folders.append({
+            "id": p.id,
+            "label": p.label,
+            "total_sightings": max(p.total_sightings or 1, len(photos)),
+            "has_sample_photo": bool(p.sample_photo_file or photos),
+            "sample_incident_id": photos[0]["id"] if photos else None,
+            "first_seen_at": p.first_seen_at,
+            "last_seen_at": p.last_seen_at,
+            "photo_count": len(photos),
+            "video_count": len(videos),
+            "photos": photos,
+            "videos": videos,
+            "days": days,
+        })
+    return folders
+
+
+@router.get("/unknown-users/{person_id}/photo")
+def get_unknown_user_photo(person_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    person = db.get(UnknownPerson, person_id)
+    if not person or (person.user_id != user.id and not user.is_admin) or not person.sample_photo_file:
+        raise HTTPException(404, "Person photo not found")
+    path = Path(get_settings().evidence_dir) / person.sample_photo_file
+    if not path.exists():
+        raise HTTPException(404, "Photo missing")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+
+class RenameUnknownIn(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+
+
+@router.patch("/unknown-users/{person_id}")
+def rename_unknown_user(person_id: int, body: RenameUnknownIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    person = db.get(UnknownPerson, person_id)
+    if not person or person.user_id != user.id:
+        raise HTTPException(404, "Folder not found")
+    person.label = body.label.strip()
+    db.commit()
+    return {"ok": True, "id": person.id, "label": person.label}
+
+
+@router.delete("/unknown-users/{person_id}")
+def delete_unknown_user(person_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    person = db.get(UnknownPerson, person_id)
+    if not person or person.user_id != user.id:
+        raise HTTPException(404, "Folder not found")
+    items = db.scalars(
+        select(IntrusionIncident).where(IntrusionIncident.user_id == user.id, IntrusionIncident.unknown_person_id == person.id)
+    ).all()
+    for inc in items:
+        if inc.evidence_file:
+            evidence_path(inc).unlink(missing_ok=True)
+        db.delete(inc)
+    if person.sample_photo_file:
+        (Path(get_settings().evidence_dir) / person.sample_photo_file).unlink(missing_ok=True)
+    db.delete(person)
+    db.commit()
+    return {"ok": True, "deleted": True}

@@ -2,6 +2,7 @@ package com.praneethpw.sentinelai;
 
 import android.Manifest;
 import android.app.AppOpsManager;
+import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -23,19 +24,29 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
 import android.location.Location;
 import android.location.LocationManager;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaRecorder;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.Process;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -44,13 +55,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONObject;
 
 /**
  * 24/7 Always-On Android Live Device Monitor Foreground Service.
- * - Continuously tracks live GPS & geofence updates even when SentinelAI is closed.
- * - Monitors foreground apps opened across the whole device via UsageStatsManager.
- * - On phone unlock or app switch, captures best-effort front-camera snapshot via Camera2
- *   and uploads to SentinelAI backend, which checks against Owner Face and alerts on non-owners.
+ * - Continuously checks front camera every ~45 seconds while unlocked (even inside the same app
+ *   and even if Usage Access is not granted yet) and logs non-owners into Unknown User 1..N folders.
+ * - Monitors foreground apps via UsageStatsManager when granted.
+ * - Records 10-second screen activity video (MediaProjection) ONLY when a non-owner is detected
+ *   and the Owner has permanently enabled Screen Recording.
  */
 public class SentinelGuardService extends Service {
     public static final String PREFS = "sentinel_bg_guard";
@@ -58,6 +71,7 @@ public class SentinelGuardService extends Service {
     public static final String KEY_AUTO_BOOT = "auto_start_boot";
     public static final String KEY_AUTO_GPS_INTRUDER = "auto_gps_intruder";
     public static final String KEY_LIVE_APP_MONITOR = "live_app_monitor";
+    public static final String KEY_SCREEN_RECORD_ENABLED = "screen_record_enabled";
     public static final String KEY_API_BASE = "api_base";
     public static final String KEY_TOKEN = "auth_token";
 
@@ -65,16 +79,24 @@ public class SentinelGuardService extends Service {
     private static final int NOTIFICATION_ID = 4041;
     private static final long GPS_INTERVAL_MS = 60_000L;
     private static final long APP_POLL_INTERVAL_MS = 15_000L;
-    private static final long MIN_FACE_CAPTURE_GAP_MS = 35_000L;
+    private static final long MIN_FACE_CAPTURE_GAP_MS = 45_000L;
+    private static final long MIN_SCREEN_RECORD_GAP_MS = 60_000L;
 
     public static volatile boolean isRunning = false;
+    public static volatile int projectionResultCode = 0;
+    public static volatile Intent projectionResultData = null;
+    public static volatile MediaProjection activeProjection = null;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private HandlerThread cameraThread;
     private Handler cameraHandler;
     private String lastReportedPackage = "";
+    private String currentAppLabel = "Active Screen";
+    private String currentAppPkg = "android.screen";
     private long lastFaceCaptureMs = 0L;
+    private long lastScreenRecordMs = 0L;
+    private volatile boolean isScreenRecording = false;
 
     private final BroadcastReceiver unlockReceiver = new BroadcastReceiver() {
         @Override
@@ -82,6 +104,7 @@ public class SentinelGuardService extends Service {
             if (intent != null && Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
                 executor.execute(() -> {
                     sendAppActivity("Device Screen Unlocked", "android.lockscreen", "device_unlocked");
+                    lastFaceCaptureMs = 0L; // Force immediate face check on phone unlock
                     tryBackgroundFaceCapture("Device Unlock", "android.lockscreen");
                 });
             }
@@ -101,7 +124,7 @@ public class SentinelGuardService extends Service {
         @Override
         public void run() {
             if (!isRunning) return;
-            executor.execute(() -> pollForegroundAppUsage());
+            executor.execute(() -> pollForegroundAndFace());
             handler.postDelayed(this, APP_POLL_INTERVAL_MS);
         }
     };
@@ -140,12 +163,15 @@ public class SentinelGuardService extends Service {
                 if (hasCam && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     fgsTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
                 }
+                if (projectionResultData != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    fgsTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+                }
                 startForeground(NOTIFICATION_ID, notif, fgsTypes);
             } else {
                 startForeground(NOTIFICATION_ID, notif);
             }
         } catch (RuntimeException e) {
-            // Fallback to location-only FGS if Android restricts camera FGS type in background
+            // Fallback to location-only FGS if Android restricts camera/projection FGS type
             if (hasLoc && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 try {
                     startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
@@ -159,14 +185,48 @@ public class SentinelGuardService extends Service {
             }
         }
 
+        initMediaProjectionIfAvailable();
+
         if (!isRunning) {
             isRunning = true;
             handler.removeCallbacks(gpsHeartbeatTask);
             handler.removeCallbacks(appMonitorTask);
             handler.post(gpsHeartbeatTask);
-            handler.postDelayed(appMonitorTask, 5000L);
+            handler.postDelayed(appMonitorTask, 4000L);
         }
         return START_STICKY;
+    }
+
+    private void initMediaProjectionIfAvailable() {
+        try {
+            if (activeProjection != null || projectionResultData == null) return;
+            MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+            if (mpm == null) return;
+            MediaProjection mp = mpm.getMediaProjection(projectionResultCode, projectionResultData);
+            if (mp != null) {
+                mp.registerCallback(new MediaProjection.Callback() {
+                    @Override
+                    public void onStop() {
+                        activeProjection = null;
+                    }
+                }, handler);
+                activeProjection = mp;
+            }
+        } catch (Exception ignored) {
+            activeProjection = null;
+        }
+    }
+
+    public static void stopProjectionToken() {
+        try {
+            if (activeProjection != null) {
+                activeProjection.stop();
+            }
+        } catch (Exception ignored) {
+        }
+        activeProjection = null;
+        projectionResultData = null;
+        projectionResultCode = 0;
     }
 
     @Override
@@ -178,6 +238,7 @@ public class SentinelGuardService extends Service {
             unregisterReceiver(unlockReceiver);
         } catch (Exception ignored) {
         }
+        stopProjectionToken();
         if (cameraThread != null) {
             cameraThread.quitSafely();
         }
@@ -208,6 +269,18 @@ public class SentinelGuardService extends Service {
         }
     }
 
+    private boolean isScreenUnlocked() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) return false;
+            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            if (km != null && km.isKeyguardLocked()) return false;
+            return true;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
@@ -232,7 +305,7 @@ public class SentinelGuardService extends Service {
         );
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("SentinelAI 24/7 Live Device Monitor")
-                .setContentText("Monitoring app activity, GPS & device security in background.")
+                .setContentText("Monitoring active screen, app activity & non-owner face checks.")
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setOngoing(true)
                 .setContentIntent(pi)
@@ -287,40 +360,47 @@ public class SentinelGuardService extends Service {
         }
     }
 
-    private void pollForegroundAppUsage() {
+    private void pollForegroundAndFace() {
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             if (!prefs.getBoolean(KEY_LIVE_APP_MONITOR, true)) return;
-            if (!hasUsageStatsPermission(this)) return;
+            if (!isScreenUnlocked()) return;
 
-            UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
-            if (usm == null) return;
-
-            long end = System.currentTimeMillis();
-            long begin = end - 20_000L;
-            UsageEvents events = usm.queryEvents(begin, end);
-            if (events == null) return;
-
-            String latestPkg = null;
-            UsageEvents.Event ev = new UsageEvents.Event();
-            while (events.hasNextEvent()) {
-                events.getNextEvent(ev);
-                if (ev.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND
-                        || ev.getEventType() == UsageEvents.Event.ACTIVITY_RESUMED) {
-                    latestPkg = ev.getPackageName();
+            if (hasUsageStatsPermission(this)) {
+                UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
+                if (usm != null) {
+                    long end = System.currentTimeMillis();
+                    long begin = end - 25_000L;
+                    UsageEvents events = usm.queryEvents(begin, end);
+                    if (events != null) {
+                        String latestPkg = null;
+                        UsageEvents.Event ev = new UsageEvents.Event();
+                        while (events.hasNextEvent()) {
+                            events.getNextEvent(ev);
+                            if (ev.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND
+                                    || ev.getEventType() == UsageEvents.Event.ACTIVITY_RESUMED) {
+                                latestPkg = ev.getPackageName();
+                            }
+                        }
+                        if (latestPkg != null && !latestPkg.isEmpty()
+                                && !latestPkg.contains("launcher")
+                                && !latestPkg.equals("com.android.systemui")) {
+                            currentAppPkg = latestPkg;
+                            currentAppLabel = latestPkg.equals(getPackageName())
+                                    ? "SentinelAI App"
+                                    : resolveAppLabel(latestPkg);
+                            if (!latestPkg.equals(lastReportedPackage) && !latestPkg.equals(getPackageName())) {
+                                lastReportedPackage = latestPkg;
+                                sendAppActivity(currentAppLabel, currentAppPkg, "app_opened");
+                            }
+                        }
+                    }
                 }
             }
-            if (latestPkg == null || latestPkg.isEmpty()) return;
-            if (latestPkg.equals(getPackageName())
-                    || latestPkg.contains("launcher")
-                    || latestPkg.equals("com.android.systemui")
-                    || latestPkg.equals(lastReportedPackage)) {
-                return;
-            }
-            lastReportedPackage = latestPkg;
-            String appLabel = resolveAppLabel(latestPkg);
-            sendAppActivity(appLabel, latestPkg, "app_opened");
-            tryBackgroundFaceCapture(appLabel, latestPkg);
+
+            // Continuous ~45s front-camera face verification while screen is unlocked —
+            // even if the user stays inside the same app or inside SentinelAI!
+            tryBackgroundFaceCapture(currentAppLabel, currentAppPkg);
         } catch (Exception ignored) {
         }
     }
@@ -499,6 +579,139 @@ public class SentinelGuardService extends Service {
                         + "Content-Type: image/jpeg\r\n\r\n";
                 os.write(fileHeader.getBytes(StandardCharsets.UTF_8));
                 os.write(jpegBytes);
+                os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            }
+            int code = conn.getResponseCode();
+            String body = "";
+            if (code >= 200 && code < 300) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    body = sb.toString();
+                }
+            }
+            conn.disconnect();
+
+            if (!body.isEmpty() && prefs.getBoolean(KEY_SCREEN_RECORD_ENABLED, false)) {
+                JSONObject res = new JSONObject(body);
+                boolean isNonOwner = res.optBoolean("is_non_owner", false);
+                int unknownPersonId = res.optInt("unknown_person_id", 0);
+                // Strictly record screen ONLY when a non-owner / non-accessed user is detected
+                if (isNonOwner && unknownPersonId > 0) {
+                    tryRecordNonOwnerScreenClip(unknownPersonId, appName, pkgName);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void tryRecordNonOwnerScreenClip(int unknownPersonId, String appName, String pkgName) {
+        long nowMs = System.currentTimeMillis();
+        if (isScreenRecording || (nowMs - lastScreenRecordMs < MIN_SCREEN_RECORD_GAP_MS)) return;
+        initMediaProjectionIfAvailable();
+        if (activeProjection == null) return;
+
+        isScreenRecording = true;
+        lastScreenRecordMs = nowMs;
+        File outFile = new File(getCacheDir(), "non-owner-screen-" + System.currentTimeMillis() + ".mp4");
+        MediaRecorder recorder = null;
+        VirtualDisplay vDisplay = null;
+        try {
+            int width = 540;
+            int height = 960;
+            int dpi = getResources().getDisplayMetrics().densityDpi;
+            recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? new MediaRecorder(this) : new MediaRecorder();
+            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setOutputFile(outFile.getAbsolutePath());
+            recorder.setVideoSize(width, height);
+            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+            recorder.setVideoEncodingBitRate(1_200_000);
+            recorder.setVideoFrameRate(15);
+            recorder.prepare();
+
+            vDisplay = activeProjection.createVirtualDisplay(
+                    "SentinelNonOwnerRecord",
+                    width,
+                    height,
+                    dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    recorder.getSurface(),
+                    null,
+                    null
+            );
+            recorder.start();
+            Thread.sleep(9000L);
+            recorder.stop();
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                if (vDisplay != null) vDisplay.release();
+            } catch (Exception ignored) {
+            }
+            try {
+                if (recorder != null) recorder.release();
+            } catch (Exception ignored) {
+            }
+            isScreenRecording = false;
+        }
+
+        if (outFile.exists() && outFile.length() > 1000) {
+            uploadScreenVideo(outFile, unknownPersonId, appName, pkgName);
+        }
+        // Clean temporary cache file
+        try {
+            outFile.delete();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void uploadScreenVideo(File videoFile, int unknownPersonId, String appName, String pkgName) {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String apiBase = prefs.getString(KEY_API_BASE, "");
+            String token = prefs.getString(KEY_TOKEN, "");
+            if (apiBase == null || apiBase.isEmpty() || token == null || token.isEmpty()) return;
+
+            Location loc = getBestLocation();
+            String lat = loc != null ? String.valueOf(loc.getLatitude()) : "";
+            String lon = loc != null ? String.valueOf(loc.getLongitude()) : "";
+            String devLabel = Build.MANUFACTURER + " " + Build.MODEL;
+            String boundary = "----SentinelVideoBoundary" + System.currentTimeMillis();
+
+            byte[] videoBytes = new byte[(int) videoFile.length()];
+            try (FileInputStream fis = new FileInputStream(videoFile)) {
+                int off = 0;
+                while (off < videoBytes.length) {
+                    int n = fis.read(videoBytes, off, videoBytes.length - off);
+                    if (n <= 0) break;
+                    off += n;
+                }
+            }
+
+            URL url = new URL(apiBase.replaceAll("/$", "") + "/guard/device-monitor/video");
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(20000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                writeFormField(os, boundary, "unknown_person_id", String.valueOf(unknownPersonId));
+                writeFormField(os, boundary, "app_name", appName);
+                writeFormField(os, boundary, "package_name", pkgName);
+                writeFormField(os, boundary, "device_label", devLabel);
+                writeFormField(os, boundary, "latitude", lat);
+                writeFormField(os, boundary, "longitude", lon);
+
+                String fileHeader = "--" + boundary + "\r\n"
+                        + "Content-Disposition: form-data; name=\"file\"; filename=\"non-owner-screen.mp4\"\r\n"
+                        + "Content-Type: video/mp4\r\n\r\n";
+                os.write(fileHeader.getBytes(StandardCharsets.UTF_8));
+                os.write(videoBytes);
                 os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
             }
             conn.getResponseCode();

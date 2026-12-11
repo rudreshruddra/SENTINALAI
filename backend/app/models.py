@@ -55,6 +55,7 @@ class GuardSettings(Base):
     anchor_updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     duress_pin_hash: Mapped[str] = mapped_column(String(255), default="")
     owner_face_path: Mapped[str] = mapped_column(String(255), default="")
+    screen_record_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     failed_streak: Mapped[int] = mapped_column(Integer, default=0)
     last_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -87,11 +88,25 @@ class AccessLog(Base):
     ended_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
+class UnknownPerson(Base):
+    """Distinct unknown face detected by SentinelAI, persisted across days for repeat-intruder folder grouping."""
+    __tablename__ = "unknown_persons"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    label: Mapped[str] = mapped_column(String(120))  # e.g. Unknown User 1
+    face_signature: Mapped[str] = mapped_column(Text, default="")
+    sample_photo_file: Mapped[str] = mapped_column(String(255), default="")
+    total_sightings: Mapped[int] = mapped_column(Integer, default=1)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
 class IntrusionIncident(Base):
     __tablename__ = "intrusion_incidents"
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    unknown_person_id: Mapped[int] = mapped_column(Integer, nullable=True, index=True)
     kind: Mapped[str] = mapped_column(String(20))  # photo | video | attempt
+    app_name: Mapped[str] = mapped_column(String(120), default="")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     evidence_file: Mapped[str] = mapped_column(String(255), default="")
     content_type: Mapped[str] = mapped_column(String(60), default="")

@@ -2,10 +2,25 @@ import { useQuery } from '@tanstack/react-query'
 import { Check, CheckCircle2, Copy, Download, Laptop, RefreshCw, Share2, ShieldCheck, Smartphone } from 'lucide-react'
 import { useState } from 'react'
 import { API_ORIGIN, api } from '../lib/api'
-import { isAndroidNativeApp } from '../lib/backgroundShield'
+import { isAndroidNativeApp, shareNativeAppLink } from '../lib/backgroundShield'
 import { formatLocalDateTime } from '../lib/time'
 
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
+  {
+    tag: 'NEW',
+    title: 'Unknown Persons Folders (Unknown User 1..N) + Face Memory & Day Search',
+    detail: 'Every distinct unknown face automatically gets its own folder (Unknown User 1, 2, …). If the same person returns minutes or days later — even after someone else appeared in between — their photos and non-owner screen videos are saved in that exact same folder, grouped day-wise with separate Photos & Videos tabs and a Date/Time Search Bar.',
+  },
+  {
+    tag: 'NEW',
+    title: 'Continuous 1-Minute Non-Owner Live Monitoring + Screen Recording',
+    detail: 'Checks the front camera every ~45–60s whenever the phone is unlocked (inside SentinelAI or across any app), logs every non-owner sighting continuously, and records screen activity video ONLY for non-owners (never for the Owner or granted guests). Every Owner setting stays ON permanently until you disable it.',
+  },
+  {
+    tag: 'FIXED',
+    title: 'Quick Hand-Off Owner PIN Protection & Real Device Share Menu',
+    detail: 'Ending Quick Hand-Off or opening protected Owner tabs now strictly requires the Owner PIN first, and Share App Link opens your phone’s real Android Share Sheet (WhatsApp, Telegram, Gmail, Messages, etc.).',
+  },
   {
     tag: 'NEW',
     title: 'USB-Paired Live Mirroring (Laptop ↔ USB Phone Only)',
@@ -123,19 +138,11 @@ export function Updates() {
 
   const handleNativeShare = async () => {
     const text = `Download SentinelAI 24/7 Intelligent Device Security for Android (latest updated APK): ${shareUrl}`
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: 'SentinelAI Android App (Latest APK)',
-          text,
-          url: shareUrl,
-        })
-        return
-      } catch {
-        // User dismissed native share sheet
-      }
+    const mode = await shareNativeAppLink('SentinelAI Android App (Latest APK)', text, shareUrl)
+    if (mode === 'clipboard') {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 2500)
     }
-    await handleCopyShare()
   }
 
   return (

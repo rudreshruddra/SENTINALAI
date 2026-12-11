@@ -17,6 +17,7 @@ import { LiveProtection } from './pages/LiveProtection'
 import { SafetyCenter } from './pages/SafetyCenter'
 import { Settings } from './pages/Settings'
 import { Threats } from './pages/Threats'
+import { UnknownPersons } from './pages/UnknownPersons'
 import { Updates } from './pages/Updates'
 
 const client = new QueryClient({
@@ -50,6 +51,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             <Route index element={<Dashboard />} />
             <Route path="guard" element={<DeviceGuard />} />
             <Route path="evidence" element={<EvidenceMap />} />
+            <Route path="folders" element={<UnknownPersons />} />
             <Route path="live" element={<LiveProtection />} />
             <Route path="safety" element={<SafetyCenter />} />
             <Route path="threats" element={<Threats />} />

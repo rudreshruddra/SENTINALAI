@@ -7,6 +7,7 @@ type SentinelBackgroundNative = {
     autoStartOnBoot: boolean
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
+    screenRecordEnabled?: boolean
     apiBase: string
     token: string
   }): Promise<{
@@ -14,6 +15,8 @@ type SentinelBackgroundNative = {
     autoStartOnBoot: boolean
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
+    screenRecordEnabled?: boolean
+    screenCaptureActive?: boolean
     hasUsageAccess: boolean
     usbDebugConnected?: boolean
     running: boolean
@@ -23,12 +26,17 @@ type SentinelBackgroundNative = {
     autoStartOnBoot: boolean
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
+    screenRecordEnabled?: boolean
+    screenCaptureActive?: boolean
     hasUsageAccess: boolean
     usbDebugConnected?: boolean
     running: boolean
     ignoringBatteryOptimizations: boolean
   }>
   getUsbDebugStatus(): Promise<{ usbDebugConnected: boolean }>
+  requestScreenRecording(): Promise<{ granted: boolean; screenRecordEnabled?: boolean; screenCaptureActive?: boolean }>
+  disableScreenRecording(): Promise<{ ok: boolean; screenRecordEnabled?: boolean }>
+  shareAppLink(opts: { title: string; text: string; url: string }): Promise<{ shared: boolean }>
   requestBatteryExemption(): Promise<{ ok: boolean }>
   requestUsageAccess(): Promise<{ ok: boolean }>
 }
@@ -40,6 +48,7 @@ export type PersistentShieldPrefs = {
   autoStartOnBoot: boolean
   autoGpsOnIntruder: boolean
   liveAppMonitor: boolean
+  screenRecordEnabled: boolean
   updatedAt: string
 }
 
@@ -50,6 +59,7 @@ const DEFAULT_PREFS: PersistentShieldPrefs = {
   autoStartOnBoot: true,
   autoGpsOnIntruder: true,
   liveAppMonitor: true,
+  screenRecordEnabled: false,
   updatedAt: '',
 }
 
@@ -81,6 +91,7 @@ export function loadPersistentShieldPrefs(): PersistentShieldPrefs {
       autoStartOnBoot: typeof parsed.autoStartOnBoot === 'boolean' ? parsed.autoStartOnBoot : true,
       autoGpsOnIntruder: typeof parsed.autoGpsOnIntruder === 'boolean' ? parsed.autoGpsOnIntruder : true,
       liveAppMonitor: typeof parsed.liveAppMonitor === 'boolean' ? parsed.liveAppMonitor : true,
+      screenRecordEnabled: typeof parsed.screenRecordEnabled === 'boolean' ? parsed.screenRecordEnabled : false,
       updatedAt: parsed.updatedAt || '',
     }
   } catch {
@@ -109,6 +120,7 @@ export async function syncNativeBackgroundService(prefs?: PersistentShieldPrefs)
       autoStartOnBoot: active.autoStartOnBoot,
       autoGpsOnIntruder: active.autoGpsOnIntruder,
       liveAppMonitor: active.liveAppMonitor,
+      screenRecordEnabled: active.screenRecordEnabled,
       apiBase: API_BASE,
       token: getToken() || '',
     })
@@ -126,6 +138,8 @@ export async function getNativeBackgroundStatus() {
       autoStartOnBoot: p.autoStartOnBoot,
       autoGpsOnIntruder: p.autoGpsOnIntruder,
       liveAppMonitor: p.liveAppMonitor,
+      screenRecordEnabled: p.screenRecordEnabled,
+      screenCaptureActive: false,
       hasUsageAccess: false,
       running: false,
       ignoringBatteryOptimizations: true,
@@ -142,6 +156,8 @@ export async function getNativeBackgroundStatus() {
       autoStartOnBoot: p.autoStartOnBoot,
       autoGpsOnIntruder: p.autoGpsOnIntruder,
       liveAppMonitor: p.liveAppMonitor,
+      screenRecordEnabled: p.screenRecordEnabled,
+      screenCaptureActive: false,
       hasUsageAccess: false,
       running: false,
       ignoringBatteryOptimizations: false,
@@ -165,4 +181,52 @@ export async function requestAndroidUsageAccess() {
   } catch {
     // Ignore if unavailable
   }
+}
+
+export async function requestAndroidScreenRecording(): Promise<boolean> {
+  if (!isAndroidNativeApp()) return false
+  try {
+    const res = await NativeBg.requestScreenRecording()
+    if (res?.granted) {
+      await saveAndApplyShieldPrefs({ screenRecordEnabled: true })
+      return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export async function disableAndroidScreenRecording(): Promise<void> {
+  if (isAndroidNativeApp()) {
+    try {
+      await NativeBg.disableScreenRecording()
+    } catch {
+      // ignore
+    }
+  }
+  await saveAndApplyShieldPrefs({ screenRecordEnabled: false })
+}
+
+export async function shareNativeAppLink(title: string, text: string, url: string): Promise<'native' | 'web' | 'clipboard'> {
+  if (isAndroidNativeApp()) {
+    try {
+      const res = await NativeBg.shareAppLink({ title, text, url })
+      if (res?.shared) return 'native'
+    } catch {
+      // fall through
+    }
+  }
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({ title, text, url })
+      return 'web'
+    } catch (e) {
+      if ((e as Error)?.name === 'AbortError') return 'web'
+    }
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+    await navigator.clipboard.writeText(url).catch(() => {})
+  }
+  return 'clipboard'
 }

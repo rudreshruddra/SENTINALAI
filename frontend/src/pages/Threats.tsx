@@ -78,6 +78,8 @@ function classifyPhase(alert: Alert): PhaseKey {
   const text = `${alert.title} ${alert.description}`.toLowerCase()
   if (
     text.includes('non-owner face') ||
+    text.includes('screen recording') ||
+    text.includes('unknown user') ||
     text.includes('intruder') ||
     text.includes('unauthorised unlock') ||
     text.includes('wrong pin') ||

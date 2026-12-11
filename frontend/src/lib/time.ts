@@ -43,3 +43,13 @@ export function formatLocalTime(value: string | number | Date | null | undefined
     hour12: true,
   })
 }
+
+export function formatLocalDate(value: string | number | Date | null | undefined, fallback = ''): string {
+  const d = parseUtcDate(value)
+  if (!d) return fallback
+  return d.toLocaleDateString(undefined, {
+    year: 'numeric',
+    month: 'short',
+    day: '2-digit',
+  })
+}

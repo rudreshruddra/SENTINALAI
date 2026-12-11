@@ -71,6 +71,11 @@ _TABLE_MIGRATIONS = {
         "anchor_updated_at": ("TIMESTAMP WITH TIME ZONE", "DATETIME"),
         "duress_pin_hash": ("VARCHAR(255) DEFAULT ''", "VARCHAR(255) DEFAULT ''"),
         "owner_face_path": ("VARCHAR(255) DEFAULT ''", "VARCHAR(255) DEFAULT ''"),
+        "screen_record_enabled": ("BOOLEAN DEFAULT FALSE", "BOOLEAN DEFAULT 0"),
+    },
+    "intrusion_incidents": {
+        "unknown_person_id": ("INTEGER", "INTEGER"),
+        "app_name": ("VARCHAR(120) DEFAULT ''", "VARCHAR(120) DEFAULT ''"),
     },
 }
 

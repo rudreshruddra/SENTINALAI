@@ -27,10 +27,12 @@ import { SecureImage } from '../components/SecureImage'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
 import { formatLocalDateTime, formatLocalTime } from '../lib/time'
 import {
+  disableAndroidScreenRecording,
   getNativeBackgroundStatus,
   isAndroidNativeApp,
   loadPersistentShieldPrefs,
   requestAndroidBatteryExemption,
+  requestAndroidScreenRecording,
   requestAndroidUsageAccess,
   saveAndApplyShieldPrefs,
   syncNativeBackgroundService,
@@ -56,6 +58,7 @@ type GuardConfig = {
   anchor_accuracy?: number
   anchor_label?: string
   anchor_updated_at?: string | null
+  screen_record_enabled?: boolean
   failed_streak: number
   grants: number
 }
@@ -126,11 +129,13 @@ export function DeviceGuard() {
     running: boolean
     ignoringBatteryOptimizations: boolean
     hasUsageAccess: boolean
+    screenCaptureActive: boolean
   }>({
     native: isAndroidNativeApp(),
     running: false,
     ignoringBatteryOptimizations: true,
     hasUsageAccess: false,
+    screenCaptureActive: false,
   })
 
   useEffect(() => {
@@ -140,6 +145,7 @@ export function DeviceGuard() {
         running: st.running,
         ignoringBatteryOptimizations: st.ignoringBatteryOptimizations,
         hasUsageAccess: st.hasUsageAccess,
+        screenCaptureActive: Boolean(st.screenCaptureActive),
       })
     })
   }, [])
@@ -153,11 +159,39 @@ export function DeviceGuard() {
       running: st.running,
       ignoringBatteryOptimizations: st.ignoringBatteryOptimizations,
       hasUsageAccess: st.hasUsageAccess,
+      screenCaptureActive: Boolean(st.screenCaptureActive),
     })
     setFeedback({
       kind: 'ok',
-      text: 'Persistent 24/7 protection settings saved permanently — active until you change them.',
+      text: 'Persistent 24/7 protection settings saved permanently — stays ON until you disable it.',
     })
+  }
+
+  const toggleNonOwnerScreenRecording = async (enable: boolean) => {
+    if (enable) {
+      if (bgStatus.native) {
+        const granted = await requestAndroidScreenRecording()
+        if (!granted) {
+          setFeedback({
+            kind: 'err',
+            text: 'Tap "Start now" on the Android Screen Recording pop-up to authorize non-owner screen video capture.',
+          })
+          return
+        }
+      }
+      await updatePersistentShield({ screenRecordEnabled: true })
+      if (draft) {
+        saveSettings.mutate({ ...draft, screen_record_enabled: true })
+      }
+    } else {
+      await disableAndroidScreenRecording()
+      setShieldPrefs((p) => ({ ...p, screenRecordEnabled: false }))
+      const st = await getNativeBackgroundStatus()
+      setBgStatus((prev) => ({ ...prev, screenCaptureActive: Boolean(st.screenCaptureActive) }))
+      if (draft) {
+        saveSettings.mutate({ ...draft, screen_record_enabled: false })
+      }
+    }
   }
   const [draft, setDraft] = useState<GuardConfig | null>(null)
   const [grantForm, setGrantForm] = useState({ name: '', relationship: '', pin: '', expires_hours: '', face_path: '' })
@@ -172,8 +206,11 @@ export function DeviceGuard() {
     if (guard.data) {
       setDraft(guard.data)
       if (guard.data.anchor_label) setAnchorLabel(guard.data.anchor_label)
+      if (guard.data.screen_record_enabled && !shieldPrefs.screenRecordEnabled) {
+        void saveAndApplyShieldPrefs({ screenRecordEnabled: true }).then(setShieldPrefs)
+      }
     }
-  }, [guard.data])
+  }, [guard.data, shieldPrefs.screenRecordEnabled])
 
   useEffect(() => {
     return () => {
@@ -230,6 +267,7 @@ export function DeviceGuard() {
         lock_on_open: next.lock_on_open,
         lock_on_move: next.lock_on_move,
         move_range_meters: next.move_range_meters,
+        screen_record_enabled: Boolean(next.screen_record_enabled ?? shieldPrefs.screenRecordEnabled),
         password: next.password,
       }),
     onSuccess: () => {
@@ -910,9 +948,9 @@ export function DeviceGuard() {
               </label>
               <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
                 <span>
-                  <strong className="text-cyan">Live Device Monitor (Apps Used + Non-Owner Face Check)</strong>
+                  <strong className="text-cyan">Live Device Monitor (1-Min Face Check + Apps Used)</strong>
                   <span className="block text-[11px] text-slate-400">
-                    Detects which apps are opened on your phone (WhatsApp, Instagram, Gallery, etc.) even when SentinelAI is closed, and captures non-owner faces into Threats &amp; Evidence.
+                    Continuously checks front camera every ~45–60s when unlocked (both inside SentinelAI and across all apps) and automatically groups repeat intruders into Unknown User 1..N folders.
                   </span>
                 </span>
                 <input
@@ -922,6 +960,29 @@ export function DeviceGuard() {
                   onChange={(e) => void updatePersistentShield({ liveAppMonitor: e.target.checked })}
                 />
               </label>
+              <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
+                <span>
+                  <strong className="text-amber-300">Non-Owner Screen Recording (Saved in Folder → Videos)</strong>
+                  <span className="block text-[11px] text-slate-400">
+                    Records screen activity ONLY when a non-owner / non-accessed user is detected (never records the Owner or granted users). Stays ON permanently until you disable it.
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0"
+                  checked={shieldPrefs.screenRecordEnabled}
+                  onChange={(e) => void toggleNonOwnerScreenRecording(e.target.checked)}
+                />
+              </label>
+              {bgStatus.native && shieldPrefs.screenRecordEnabled && !bgStatus.screenCaptureActive && (
+                <button
+                  type="button"
+                  onClick={() => void toggleNonOwnerScreenRecording(true)}
+                  className="w-full rounded-md border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+                >
+                  Tap to Activate Screen Recording Permission (Required once per phone restart)
+                </button>
+              )}
               {bgStatus.native && !bgStatus.hasUsageAccess && (
                 <button
                   type="button"

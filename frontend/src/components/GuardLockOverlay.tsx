@@ -69,11 +69,15 @@ export function GuardLockOverlay({
   lockReason = '',
   onUnlocked,
   onUnlockAndHandoff,
+  onCancel,
+  cancelLabel = 'Cancel',
 }: {
   open: boolean
   lockReason?: string
   onUnlocked: (info: { actor: string; result: 'owner' | 'granted'; logId?: number; previousFailures?: number }) => void
   onUnlockAndHandoff?: () => void
+  onCancel?: () => void
+  cancelLabel?: string
 }) {
   const client = useQueryClient()
   const [pin, setPin] = useState('')
@@ -475,6 +479,23 @@ export function GuardLockOverlay({
             className="mt-2 w-full rounded-lg border border-lime/40 bg-lime/10 py-2.5 text-xs font-semibold text-lime hover:bg-lime/20 disabled:opacity-50"
           >
             Owner PIN → Unlock &amp; Quick Hand-Off
+          </button>
+        )}
+
+        {onCancel && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              stopAlarm()
+              setAlarmOn(false)
+              setPin('')
+              setError('')
+              onCancel()
+            }}
+            className="mt-2 w-full rounded-lg border border-white/15 bg-white/[.04] py-2 text-xs font-medium text-slate-300 hover:bg-white/10"
+          >
+            {cancelLabel}
           </button>
         )}
 
