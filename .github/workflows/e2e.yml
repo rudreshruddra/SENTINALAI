@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
 jobs:
   selenium-website-300:
     name: "🌐 Selenium — Website Tests (300)"
@@ -234,3 +239,34 @@ jobs:
             AutomationTesting/ExcelReports/master-1800-report.xlsx
             AutomationTesting/Test_Results/Master1800/master-1800-dashboard.html
             AutomationTesting/Test_Results/Master1800/master-1800-summary.json
+
+  deploy:
+    name: Deploy
+    needs: [compile-master-report]
+    if: ${{ !cancelled() && needs.compile-master-report.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: '22' }
+      - name: Build production website for GitHub Pages
+        env:
+          VITE_API_URL: https://sentinelai-backend-wlsj.onrender.com/api/v1
+        run: |
+          npm ci --prefix frontend && npm --prefix frontend run build -- --base=/SENTINALAI/
+          cp frontend/dist/index.html frontend/dist/404.html
+      - uses: actions/download-artifact@v8
+        with:
+          name: master-1800-qa-report
+          path: qa-1800
+      - name: Inject 1,800-test report into deployment
+        run: |
+          mkdir -p frontend/dist/reports/master-1800
+          find qa-1800 -type f -exec cp {} frontend/dist/reports/master-1800/ \; 2>/dev/null || true
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: frontend/dist }
+      - id: deployment
+        uses: actions/deploy-pages@v5
