@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "android:sync": "npm run build && npx cap sync android",
     "android:open": "npx cap open android",
-    "android:sync:emulator": "set VITE_API_URL=http://10.0.2.2:8001/api/v1&& set VITE_WS_URL=ws://10.0.2.2:8001/api/v1/ws&& npm run android:sync"
+    "android:sync:emulator": "set VITE_API_URL=http://10.0.2.2:8001/api/v1&& set VITE_WS_URL=ws://10.0.2.2:8001/api/v1/ws&& npm run android:sync",
+    "usb:sync": "powershell -ExecutionPolicy Bypass -File ../scripts/usb-live-sync.ps1",
+    "usb:watch": "powershell -ExecutionPolicy Bypass -File ../scripts/usb-live-sync.ps1 -Watch"
   },
   "dependencies": {
     "@capacitor/android": "^8.5.0",
