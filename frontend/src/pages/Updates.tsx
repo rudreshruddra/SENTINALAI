@@ -5,6 +5,52 @@ import { API_ORIGIN, api } from '../lib/api'
 import { isAndroidNativeApp } from '../lib/backgroundShield'
 import { formatLocalDateTime } from '../lib/time'
 
+const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
+  {
+    tag: 'NEW',
+    title: '24/7 Cloud Connection (No Laptop or USB Needed)',
+    detail: 'Your mobile app and web dashboard now run 24/7 on the cloud — works on 4G/5G or any Wi-Fi even when your laptop is completely shut down.',
+  },
+  {
+    tag: 'NEW',
+    title: 'One-Tap Wireless Updates & Shareable App Link',
+    detail: 'Updates now install smoothly right over your existing app without uninstalling, and you can share the permanent APK link with family or friends.',
+  },
+  {
+    tag: 'NEW',
+    title: 'Owner PIN Lock When Reopening from Recents',
+    detail: 'Switching apps or sliding SentinelAI to Recents automatically re-locks the app so reopening always requires your Owner PIN.',
+  },
+  {
+    tag: 'NEW',
+    title: 'Automatic Live GPS Capture on Intruder Detection',
+    detail: 'Whenever a non-owner fails PIN or face verification, SentinelAI automatically captures and saves their live GPS coordinates on the map.',
+  },
+  {
+    tag: 'NEW',
+    title: '24/7 Always-On Background Protection (Android)',
+    detail: 'Keeps monitoring device security and live GPS even when the SentinelAI app is closed, and auto-resumes after phone restart.',
+  },
+  {
+    tag: 'IMPROVED',
+    title: 'Instant 0ms Deletes & Live 2-Way Sync (Phone ↔ Laptop)',
+    detail: 'Deleting snapshots, revoking access, or changing settings responds immediately and updates live on all your other signed-in devices.',
+  },
+  {
+    tag: 'FIXED',
+    title: 'Android 14/15/16 Launch Stability & Accurate Local Time',
+    detail: 'Fixed launch crashes before Location permission is granted, and fixed timestamps across Threats, Evidence, Safety, and Logs to show your exact local time.',
+  },
+]
+
+function humanizeCommitMessage(raw: string): string {
+  const cleaned = raw
+    .replace(/^(feat|fix|perf|chore|refactor|docs|style|test)(\([^)]*\))?:\s*/i, '')
+    .trim()
+  if (!cleaned) return 'General stability and security improvements.'
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1) + (cleaned.endsWith('.') ? '' : '.')
+}
+
 type ChangelogEntry = { sha: string; message: string; date: string }
 
 type ApkInfo = {
@@ -207,30 +253,55 @@ export function Updates() {
         </div>
       </div>
 
-      {/* What's New / Recent Updates Included */}
-      <div className="glass rounded-xl p-5">
-        <p className="text-xs font-semibold uppercase tracking-widest text-cyan">WHAT&apos;S NEW IN THIS UPDATE</p>
-        <h2 className="mt-1 text-base font-semibold text-white">Updates Included in {apkInfo.data?.version_name || 'Latest Release'}</h2>
-        <p className="mt-1 text-xs text-slate-400">
-          Every change below is automatically bundled into the latest 24/7 cloud APK. Install the latest APK to activate new mobile features on this device.
-        </p>
-        <div className="mt-3 space-y-2">
-          {(apkInfo.data?.changelog && apkInfo.data.changelog.length > 0) ? (
-            apkInfo.data.changelog.map((item) => (
-              <div key={item.sha} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/30 px-3 py-2.5 text-xs">
-                <div className="flex items-center gap-2 text-slate-200">
-                  <span className="rounded bg-cyan/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan">{item.sha}</span>
-                  <span>{item.message}</span>
-                </div>
-                {item.date && <span className="text-[11px] text-slate-500">{formatLocalDateTime(item.date)}</span>}
-              </div>
-            ))
-          ) : (
-            <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2.5 text-xs text-slate-300">
-              {apkInfo.data?.release_notes || '24/7 Cloud Backend sync, Recents Owner PIN lock, accurate local timestamps, and wireless OTA installer.'}
-            </div>
-          )}
+      {/* What's New / Recent Updates Included (Human-Readable) */}
+      <div className="glass rounded-xl p-5 space-y-4">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-widest text-cyan">WHAT&apos;S NEW IN THIS UPDATE</p>
+          <h2 className="mt-1 text-base font-semibold text-white">
+            Latest Updates Included in {apkInfo.data?.version_name || 'SentinelAI Latest'}
+          </h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Plain-English summary of every feature, security upgrade, and bug fix included in the latest SentinelAI release.
+          </p>
         </div>
+
+        <div className="space-y-2.5">
+          {LATEST_HIGHLIGHTS.map((item, idx) => (
+            <div key={idx} className="rounded-lg border border-white/10 bg-black/30 p-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                    item.tag === 'NEW'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : item.tag === 'FIXED'
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-cyan/20 text-cyan'
+                  }`}
+                >
+                  {item.tag}
+                </span>
+                <h3 className="text-sm font-semibold text-white">{item.title}</h3>
+              </div>
+              <p className="mt-1.5 text-xs leading-5 text-slate-300">{item.detail}</p>
+            </div>
+          ))}
+        </div>
+
+        {apkInfo.data?.changelog && apkInfo.data.changelog.length > 0 && (
+          <details className="rounded-lg border border-white/10 bg-black/20 p-3 text-xs">
+            <summary className="cursor-pointer font-semibold text-slate-300 hover:text-white">
+              Recent Release History ({apkInfo.data.changelog.length} latest updates)
+            </summary>
+            <ul className="mt-2.5 space-y-2">
+              {apkInfo.data.changelog.map((entry) => (
+                <li key={entry.sha} className="flex flex-wrap items-start justify-between gap-2 border-t border-white/5 pt-2">
+                  <span className="text-slate-200">• {humanizeCommitMessage(entry.message)}</span>
+                  {entry.date && <span className="text-[11px] text-slate-500">{formatLocalDateTime(entry.date)}</span>}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
       </div>
 
       {/* Share Updated APK with Others */}
