@@ -244,9 +244,14 @@ export function GuardLockOverlay({
         acquired.stream.getTracks().forEach((t) => t.stop())
       }
       if (blob && blob.size > 0) {
+        const loc = await readQuickLocation()
         const form = new FormData()
         form.append('file', new File([blob], 'unlock-face.jpg', { type: 'image/jpeg' }))
-        const { data } = await api.post<{ face_verified?: boolean; mismatch?: boolean; unreadable?: boolean; reason?: string }>(`/guard/logs/${logId}/face`, form)
+        if (loc.lat && loc.lon) {
+          form.append('latitude', loc.lat)
+          form.append('longitude', loc.lon)
+        }
+        const { data } = await api.post<{ face_verified?: boolean; mismatch?: boolean; owner_mismatch?: boolean; unreadable?: boolean; reason?: string }>(`/guard/logs/${logId}/face`, form)
         return { ok: Boolean(data.face_verified), mismatch: data.mismatch, unreadable: data.unreadable, reason: data.reason }
       }
       return { ok: false, unreadable: true, reason: 'Captured camera snapshot was empty.' }
@@ -255,6 +260,8 @@ export function GuardLockOverlay({
     } finally {
       void client.invalidateQueries({ queryKey: ['guard-logs'] })
       void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+      void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+      void client.invalidateQueries({ queryKey: ['alerts'] })
     }
   }, [acquireStream, client])
 

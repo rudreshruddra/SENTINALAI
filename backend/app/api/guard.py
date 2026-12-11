@@ -848,7 +848,15 @@ def delete_incident(incident_id: int, user: User = Depends(current_user), db: Se
     return {"ok": True}
 
 @router.post("/logs/{log_id}/face")
-async def upload_log_face(log_id: int, background: BackgroundTasks, file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+async def upload_log_face(
+    log_id: int,
+    background: BackgroundTasks,
+    file: UploadFile = File(...),
+    latitude: str = Form(""),
+    longitude: str = Form(""),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     log = db.get(AccessLog, log_id)
     if not log or log.user_id != user.id: raise HTTPException(404, "Access log not found")
     content_type = (file.content_type or "").split(";")[0].strip().lower()
@@ -861,10 +869,43 @@ async def upload_log_face(log_id: int, background: BackgroundTasks, file: Upload
     (folder / filename).write_bytes(data)
     log.face_file = filename
     mismatch = False
+    owner_mismatch = False
     unreadable = False
     reason = ""
     similarity = 1.0
-    if log.outcome == "granted" and log.grant_id:
+    if log.outcome == "owner":
+        profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+        if profile and profile.face_signature:
+            live_sig = compute_face_signature(data)
+            similarity = face_similarity(live_sig, profile.face_signature)
+            if not is_same_face(live_sig, profile.face_signature) and similarity < 0.45:
+                owner_mismatch = True
+                mismatch = True
+                pct = round(similarity * 100)
+                reason = f"Non-owner face detected using your SentinelAI Owner PIN ({pct}% match)."
+                try: actions = json.loads(log.actions_json or "[]")
+                except Exception: actions = []
+                actions.append({"at": now().isoformat(), "page": "Owner Face Security", "action": f"NON-OWNER FACE DETECTED ON OWNER PIN ({pct}% match) — photo & GPS saved"})
+                log.actions_json = json.dumps(actions)
+                guard = guard_for(db, user)
+                owner_inc = IntrusionIncident(
+                    user_id=user.id, kind="photo", attempts=0, evidence_file=filename, content_type=content_type,
+                    device_label=f"Non-owner used Owner PIN ({pct}% match) · {log.device_label or 'Device'}"[:160],
+                    latitude=latitude[:32], longitude=longitude[:32],
+                    alarm_triggered=False,
+                )
+                db.add(owner_inc)
+                db.flush()
+                loc_text = f" GPS: {latitude}, {longitude}." if latitude and longitude else ""
+                await record_event(
+                    db, user, "Non-Owner Face Detected Using Owner PIN", "critical",
+                    f"Someone unlocked SentinelAI with your Owner PIN on {log.device_label or 'your device'}, but their live face did not match the enrolled Owner ({pct}% match).{loc_text}",
+                    background=background, email=guard.email_alerts, notify_admins=True,
+                    attachments=[(f"owner-pin-intruder-{log.id}.{ext}", data, content_type)],
+                    action="Review their captured face photo and GPS location in Evidence & Map, and change your Owner PIN immediately.",
+                    extra={"incident_id": owner_inc.id, "owner_mismatch": True},
+                )
+    elif log.outcome == "granted" and log.grant_id:
         readable, read_reason = check_face_readability(data)
         grant = db.get(AccessGrant, log.grant_id)
         if not readable:
@@ -922,7 +963,7 @@ async def upload_log_face(log_id: int, background: BackgroundTasks, file: Upload
                 )
                 db.add(mismatch_inc)
     db.commit()
-    return {"ok": True, "face_verified": not mismatch and not unreadable, "mismatch": mismatch, "unreadable": unreadable, "reason": reason, "similarity": similarity}
+    return {"ok": True, "face_verified": not mismatch and not unreadable, "mismatch": mismatch, "owner_mismatch": owner_mismatch, "unreadable": unreadable, "reason": reason, "similarity": similarity}
 
 @router.post("/duress-beacon")
 async def duress_beacon(background: BackgroundTasks, file: UploadFile | None = File(default=None),

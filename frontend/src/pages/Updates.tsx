@@ -8,8 +8,8 @@ import { formatLocalDateTime } from '../lib/time'
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
   {
     tag: 'NEW',
-    title: '24/7 Live Device Monitor (Whole-Phone App & Face Tracking)',
-    detail: 'Monitors which apps are opened on your phone (WhatsApp, Instagram, Gallery, Settings, Chrome, etc.) even when SentinelAI is closed, runs background non-owner face checks on unlock/app switch, saves intruder photos to Evidence & Map, and logs every app used in Threats.',
+    title: '24/7 Live Device Monitor & Silent Owner-PIN Face Check',
+    detail: 'Monitors which apps are opened across your phone even when SentinelAI is closed, and silently verifies the user’s face even if someone knows both your phone password and SentinelAI Owner PIN — saving non-owner photos + GPS to Evidence & Map and raising a Critical Threat alert.',
   },
   {
     tag: 'NEW',
