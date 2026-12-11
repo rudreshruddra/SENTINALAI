@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { API_BASE, getToken } from '../lib/api'
+import { handleIncomingLiveMirror, setLiveMirrorSocket } from '../lib/liveMirror'
 
 function resolveWsUrl() {
   const configured = import.meta.env.VITE_WS_URL?.trim()
@@ -25,14 +26,29 @@ export function useRealtime(onMessage: (payload: { type: string; title?: string;
     const connect = () => {
       if (!active) return
       socket = new WebSocket(`${resolveWsUrl()}?token=${encodeURIComponent(token)}`)
-      socket.onopen = () => { if (active) setConnected(true) }
+      socket.onopen = () => {
+        if (active) {
+          setConnected(true)
+          setLiveMirrorSocket(socket)
+        }
+      }
       socket.onclose = () => {
+        if (active) {
+          setConnected(false)
+          setLiveMirrorSocket(null)
+        }
         if (!active) return
-        setConnected(false)
         retryTimer = window.setTimeout(connect, 4000)
       }
       socket.onmessage = (event) => {
-        try { callback.current(JSON.parse(event.data)) } catch { /* ignore malformed frame */ }
+        try {
+          const parsed = JSON.parse(event.data)
+          if (parsed?.type === 'ui_mirror') {
+            handleIncomingLiveMirror(parsed)
+            return
+          }
+          callback.current(parsed)
+        } catch { /* ignore malformed frame */ }
       }
     }
 
@@ -40,6 +56,7 @@ export function useRealtime(onMessage: (payload: { type: string; title?: string;
     return () => {
       active = false
       if (retryTimer !== null) clearTimeout(retryTimer)
+      setLiveMirrorSocket(null)
       socket?.close()
     }
   }, [])

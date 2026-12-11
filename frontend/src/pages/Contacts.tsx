@@ -1,21 +1,35 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, CheckCircle2, Pencil, Plus, ShieldCheck, Trash2, Users } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { FaceCapture } from '../components/FaceCapture'
 import { SecureImage } from '../components/SecureImage'
 import { API_ORIGIN, api, apiError } from '../lib/api'
+import { getLatestLiveMirror, sendLiveMirror, subscribeLiveMirror } from '../lib/liveMirror'
 
 type Contact = { id: number; name: string; phone: string; relationship: string; face_path?: string }
 const blank = { name: '', relationship: '' }
 
 export function Contacts() {
   const client = useQueryClient()
-  const [form, setForm] = useState(blank)
+  const [form, setForm] = useState(() => getLatestLiveMirror<typeof blank>('contacts_draft') ?? blank)
   const [editing, setEditing] = useState<number | null>(null)
   const [faceFile, setFaceFile] = useState<File | null>(null)
   const [facePreview, setFacePreview] = useState<string | null>(null)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+
+  useEffect(() => {
+    return subscribeLiveMirror<typeof blank>('contacts_draft', (data) => {
+      if (data && typeof data.name === 'string' && typeof data.relationship === 'string') {
+        setForm(data)
+      }
+    })
+  }, [])
+
+  const updateFormDraft = (next: typeof blank) => {
+    setForm(next)
+    sendLiveMirror('contacts_draft', next)
+  }
 
   const contacts = useQuery({
     queryKey: ['contacts'],
@@ -37,7 +51,7 @@ export function Contacts() {
     },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ['contacts'] })
-      setForm(blank)
+      updateFormDraft(blank)
       setEditing(null)
       setFaceFile(null)
       setFacePreview(null)
@@ -89,12 +103,12 @@ export function Contacts() {
           <input
             placeholder="Person's full name"
             value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
+            onChange={(e) => updateFormDraft({ ...form, name: e.target.value })}
           />
           <input
             placeholder="Relationship (e.g. Brother, Teammate, Parent)"
             value={form.relationship}
-            onChange={(e) => setForm({ ...form, relationship: e.target.value })}
+            onChange={(e) => updateFormDraft({ ...form, relationship: e.target.value })}
           />
         </div>
 

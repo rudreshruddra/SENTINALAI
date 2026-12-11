@@ -8,6 +8,11 @@ import { formatLocalDateTime } from '../lib/time'
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
   {
     tag: 'NEW',
+    title: 'Real-Time AI Draft & Whole-Project Live Mirroring (Laptop ↔ Mobile)',
+    detail: 'Everything you type or update — including AI Assistant draft messages, AI replies, Threats searches, Contacts drafts, deletions, and Guard changes — now mirrors live across your laptop and mobile devices in real time.',
+  },
+  {
+    tag: 'NEW',
     title: '24/7 Live Device Monitor & Silent Owner-PIN Face Check',
     detail: 'Monitors which apps are opened across your phone even when SentinelAI is closed, and silently verifies the user’s face even if someone knows both your phone password and SentinelAI Owner PIN — saving non-owner photos + GPS to Evidence & Map and raising a Critical Threat alert.',
   },

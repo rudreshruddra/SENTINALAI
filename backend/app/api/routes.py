@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import datetime, timezone
 from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
@@ -325,6 +326,7 @@ async def websocket_feed(ws: WebSocket, token: str = Query(...)):
     if not user_id:
         await ws.close(code=1008); return
     await hub.connect(ws, user_id)
+    await hub.send_mirror_snapshot(ws, user_id)
     receive_task = asyncio.create_task(ws.receive())
     try:
         while True:
@@ -335,6 +337,14 @@ async def websocket_feed(ws: WebSocket, token: str = Query(...)):
                 message = receive_task.result()
                 if message.get("type") == "websocket.disconnect":
                     break
+                raw_text = message.get("text")
+                if raw_text and len(raw_text) <= 64_000:
+                    try:
+                        frame = json.loads(raw_text)
+                        if isinstance(frame, dict) and frame.get("type") == "ui_mirror":
+                            await hub.publish_except(user_id, ws, frame)
+                    except Exception:
+                        pass
                 receive_task = asyncio.create_task(ws.receive())
             else:
                 await ws.send_json({"type": "heartbeat", "at": datetime.now(timezone.utc).isoformat()})

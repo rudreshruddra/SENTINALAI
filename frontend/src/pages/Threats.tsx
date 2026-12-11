@@ -12,11 +12,12 @@ import {
   UserCheck,
   Wifi,
 } from 'lucide-react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { useRealtime } from '../hooks/useRealtime'
 import { api } from '../lib/api'
+import { getLatestLiveMirror, sendLiveMirror, subscribeLiveMirror } from '../lib/liveMirror'
 import { formatLocalDateTime } from '../lib/time'
 
 type Alert = { id: number; title: string; description: string; severity: string; occurred_at: string; acknowledged: boolean }
@@ -110,11 +111,38 @@ function classifyPhase(alert: Alert): PhaseKey {
   return 'device'
 }
 
+type ThreatsMirror = {
+  statusFilter: 'all' | 'unreviewed' | 'urgent'
+  phaseFilter: 'all' | PhaseKey
+  searchFilter: IssueFilterState
+}
+
 export function Threats() {
   const client = useQueryClient()
-  const [statusFilter, setStatusFilter] = useState<'all' | 'unreviewed' | 'urgent'>('all')
-  const [phaseFilter, setPhaseFilter] = useState<'all' | PhaseKey>('all')
-  const [searchFilter, setSearchFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
+  const initialMirror = getLatestLiveMirror<ThreatsMirror>('threats_filter')
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unreviewed' | 'urgent'>(initialMirror?.statusFilter ?? 'all')
+  const [phaseFilter, setPhaseFilter] = useState<'all' | PhaseKey>(initialMirror?.phaseFilter ?? 'all')
+  const [searchFilter, setSearchFilter] = useState<IssueFilterState>(initialMirror?.searchFilter ?? EMPTY_ISSUE_FILTER)
+
+  useEffect(() => {
+    return subscribeLiveMirror<ThreatsMirror>('threats_filter', (data) => {
+      if (data?.statusFilter) setStatusFilter(data.statusFilter)
+      if (data?.phaseFilter) setPhaseFilter(data.phaseFilter)
+      if (data?.searchFilter) setSearchFilter(data.searchFilter)
+    })
+  }, [])
+
+  const updateThreatsFilter = (next: Partial<ThreatsMirror>) => {
+    const merged: ThreatsMirror = {
+      statusFilter: next.statusFilter ?? statusFilter,
+      phaseFilter: next.phaseFilter ?? phaseFilter,
+      searchFilter: next.searchFilter ?? searchFilter,
+    }
+    if (next.statusFilter !== undefined) setStatusFilter(next.statusFilter)
+    if (next.phaseFilter !== undefined) setPhaseFilter(next.phaseFilter)
+    if (next.searchFilter !== undefined) setSearchFilter(next.searchFilter)
+    sendLiveMirror<ThreatsMirror>('threats_filter', merged)
+  }
 
   const alerts = useQuery({
     queryKey: ['alerts'],
@@ -235,7 +263,7 @@ export function Threats() {
       {/* Date, Time & Keyword Search Bar */}
       <IssueSearchBar
         value={searchFilter}
-        onChange={setSearchFilter}
+        onChange={(next) => updateThreatsFilter({ searchFilter: next })}
         placeholder="Search alert title, person (e.g. mahi), severity, date, or time..."
         totalCount={all.length}
         filteredCount={filtered.length}
@@ -257,7 +285,7 @@ export function Threats() {
               <button
                 key={key}
                 type="button"
-                onClick={() => setStatusFilter(key)}
+                onClick={() => updateThreatsFilter({ statusFilter: key })}
                 className={`rounded-md px-3 py-1.5 font-medium ${
                   statusFilter === key ? 'bg-cyan text-ink' : 'border border-white/15 text-slate-300 hover:bg-white/5'
                 }`}
@@ -271,7 +299,7 @@ export function Threats() {
         <div className="flex flex-wrap gap-1.5 text-xs">
           <button
             type="button"
-            onClick={() => setPhaseFilter('all')}
+            onClick={() => updateThreatsFilter({ phaseFilter: 'all' })}
             className={`rounded-md px-3 py-1.5 font-medium ${
               phaseFilter === 'all' ? 'bg-lime text-ink' : 'border border-white/15 text-slate-300 hover:bg-white/5'
             }`}
@@ -282,7 +310,7 @@ export function Threats() {
             <button
               key={phase.key}
               type="button"
-              onClick={() => setPhaseFilter(phase.key)}
+              onClick={() => updateThreatsFilter({ phaseFilter: phase.key })}
               className={`rounded-md px-3 py-1.5 font-medium ${
                 phaseFilter === phase.key ? 'bg-lime text-ink' : 'border border-white/15 text-slate-300 hover:bg-white/5'
               }`}

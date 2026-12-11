@@ -1,10 +1,13 @@
 import { useMutation } from '@tanstack/react-query'
 import { Bot, Send, ShieldCheck, Trash2, User } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type React from 'react'
 import { api, apiError } from '../lib/api'
+import { getLatestLiveMirror, sendLiveMirror, subscribeLiveMirror } from '../lib/liveMirror'
 
 type Turn = { role: 'user' | 'assistant'; content: string }
+type DraftMirror = { message: string }
+type ChatMirror = { turns: Turn[]; pending?: boolean }
 
 const QUICK_PROMPTS = [
   'I got a suspicious login email — what should I do?',
@@ -14,30 +17,71 @@ const QUICK_PROMPTS = [
 ]
 
 export function Assistant() {
-  const [message, setMessage] = useState('')
-  const [turns, setTurns] = useState<Turn[]>([])
+  const [message, setMessage] = useState(() => getLatestLiveMirror<DraftMirror>('ai_draft')?.message ?? '')
+  const [turns, setTurns] = useState<Turn[]>(() => getLatestLiveMirror<ChatMirror>('ai_chat')?.turns ?? [])
+  const [remotePending, setRemotePending] = useState(() => Boolean(getLatestLiveMirror<ChatMirror>('ai_chat')?.pending))
   const [error, setError] = useState('')
+  const draftTimer = useRef<number | null>(null)
+
+  useEffect(() => {
+    const unsubDraft = subscribeLiveMirror<DraftMirror>('ai_draft', (data) => {
+      if (typeof data?.message === 'string') setMessage(data.message)
+    })
+    const unsubChat = subscribeLiveMirror<ChatMirror>('ai_chat', (data) => {
+      if (Array.isArray(data?.turns)) setTurns(data.turns)
+      setRemotePending(Boolean(data?.pending))
+    })
+    return () => {
+      unsubDraft()
+      unsubChat()
+      if (draftTimer.current !== null) clearTimeout(draftTimer.current)
+    }
+  }, [])
+
+  const handleDraftChange = (next: string) => {
+    setMessage(next)
+    if (draftTimer.current !== null) clearTimeout(draftTimer.current)
+    draftTimer.current = window.setTimeout(() => {
+      sendLiveMirror<DraftMirror>('ai_draft', { message: next })
+    }, 60)
+  }
 
   const mutation = useMutation({
-    mutationFn: async (prompt: string) => {
-      const history = turns.slice(-10)
+    mutationFn: async ({ prompt, history }: { prompt: string; history: Turn[] }) => {
       const { data } = await api.post<{ answer: string; score: number }>('/ai/ask', { message: prompt, history })
       return { prompt, answer: data.answer }
     },
     onSuccess: ({ answer }) => {
       setError('')
-      setTurns((prev) => [...prev, { role: 'assistant', content: answer }])
+      setTurns((prev) => {
+        const next = [...prev, { role: 'assistant' as const, content: answer }]
+        sendLiveMirror<ChatMirror>('ai_chat', { turns: next, pending: false })
+        return next
+      })
     },
-    onError: (err) => setError(apiError(err, 'Could not reach the assistant right now.')),
+    onError: (err) => {
+      setError(apiError(err, 'Could not reach the assistant right now.'))
+      sendLiveMirror<ChatMirror>('ai_chat', { turns, pending: false })
+    },
   })
 
   const sendPrompt = (text: string) => {
     const clean = text.trim()
     if (!clean || mutation.isPending) return
     setError('')
-    setTurns((prev) => [...prev, { role: 'user', content: clean }])
+    const history = turns.slice(-10)
+    const nextTurns = [...turns, { role: 'user' as const, content: clean }]
+    setTurns(nextTurns)
     setMessage('')
-    mutation.mutate(clean)
+    sendLiveMirror<DraftMirror>('ai_draft', { message: '' })
+    sendLiveMirror<ChatMirror>('ai_chat', { turns: nextTurns, pending: true })
+    mutation.mutate({ prompt: clean, history })
+  }
+
+  const clearSession = () => {
+    setTurns([])
+    setRemotePending(false)
+    sendLiveMirror<ChatMirror>('ai_chat', { turns: [], pending: false })
   }
 
   const submit = (e: React.FormEvent) => {
@@ -58,7 +102,7 @@ export function Assistant() {
         {turns.length > 0 && (
           <button
             type="button"
-            onClick={() => setTurns([])}
+            onClick={clearSession}
             className="flex items-center gap-1.5 rounded-md border border-white/15 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5"
           >
             <Trash2 size={14} /> Clear session
@@ -137,14 +181,14 @@ export function Assistant() {
           </div>
         ))}
 
-        {mutation.isPending && <p className="pl-12 animate-pulse text-sm text-cyan">Sentinel is preparing a step-by-step plan...</p>}
+        {(mutation.isPending || remotePending) && <p className="pl-12 animate-pulse text-sm text-cyan">Sentinel is preparing a step-by-step plan...</p>}
         {error && <p className="pl-12 text-sm text-coral">{error}</p>}
       </div>
 
       <form onSubmit={submit} className="mt-4 flex gap-3">
         <input
           value={message}
-          onChange={(e) => setMessage(e.target.value)}
+          onChange={(e) => handleDraftChange(e.target.value)}
           placeholder="Describe a symptom, alert, or goal (e.g. 'I got a suspicious login email')..."
         />
         <button
