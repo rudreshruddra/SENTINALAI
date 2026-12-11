@@ -6,6 +6,7 @@ import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilte
 import { SosAndPermissionsHub } from '../components/SosAndPermissionsHub'
 import { useRealtime } from '../hooks/useRealtime'
 import { api } from '../lib/api'
+import { formatLocalDateTime } from '../lib/time'
 
 type Contact = { id: number; name: string; phone: string; relationship: string }
 type SafetyAlert = { id: number; title: string; description: string; severity: string; occurred_at: string; acknowledged: boolean }
@@ -221,7 +222,7 @@ export function SafetyCenter() {
                 `"${(ev.title || '').replace(/"/g, '""')}"`,
                 ev.severity || 'low',
                 `"${(ev.description || '').replace(/"/g, '""')}"`,
-                new Date(ev.occurred_at).toLocaleString(),
+                formatLocalDateTime(ev.occurred_at),
               ]),
             ]
             const blob = new Blob([rows.map((r) => r.join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' })
@@ -294,7 +295,7 @@ export function SafetyCenter() {
                             {ev.severity || 'low'}
                           </span>
                         </div>
-                        <span className="text-slate-400">{new Date(ev.occurred_at).toLocaleString()}</span>
+                        <span className="text-slate-400">{formatLocalDateTime(ev.occurred_at)}</span>
                       </div>
                       <p className="mt-1 text-slate-300">{ev.description}</p>
                     </div>

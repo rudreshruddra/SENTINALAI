@@ -5,11 +5,14 @@ import { API_ORIGIN, api } from '../lib/api'
 import { isAndroidNativeApp } from '../lib/backgroundShield'
 import { formatLocalDateTime } from '../lib/time'
 
+type ChangelogEntry = { sha: string; message: string; date: string }
+
 type ApkInfo = {
   available: boolean
   version_ts: number
   version_name?: string
   release_notes?: string
+  changelog?: ChangelogEntry[]
   size_bytes: number
   download_url: string
   share_url?: string
@@ -196,6 +199,32 @@ export function Updates() {
               <Download size={14} /> Download Latest SentinelAI.apk
             </a>
           </div>
+        </div>
+      </div>
+
+      {/* What's New / Recent Updates Included */}
+      <div className="glass rounded-xl p-5">
+        <p className="text-xs font-semibold uppercase tracking-widest text-cyan">WHAT&apos;S NEW IN THIS UPDATE</p>
+        <h2 className="mt-1 text-base font-semibold text-white">Updates Included in {apkInfo.data?.version_name || 'Latest Release'}</h2>
+        <p className="mt-1 text-xs text-slate-400">
+          Every change below is automatically bundled into the latest 24/7 cloud APK. Install the latest APK to activate new mobile features on this device.
+        </p>
+        <div className="mt-3 space-y-2">
+          {(apkInfo.data?.changelog && apkInfo.data.changelog.length > 0) ? (
+            apkInfo.data.changelog.map((item) => (
+              <div key={item.sha} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-black/30 px-3 py-2.5 text-xs">
+                <div className="flex items-center gap-2 text-slate-200">
+                  <span className="rounded bg-cyan/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan">{item.sha}</span>
+                  <span>{item.message}</span>
+                </div>
+                {item.date && <span className="text-[11px] text-slate-500">{formatLocalDateTime(item.date)}</span>}
+              </div>
+            ))
+          ) : (
+            <div className="rounded-lg border border-white/10 bg-black/30 px-3 py-2.5 text-xs text-slate-300">
+              {apkInfo.data?.release_notes || '24/7 Cloud Backend sync, Recents Owner PIN lock, accurate local timestamps, and wireless OTA installer.'}
+            </div>
+          )}
         </div>
       </div>
 

@@ -25,6 +25,7 @@ import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilte
 import { PowerOffShieldCard } from '../components/PowerOffShieldCard'
 import { SecureImage } from '../components/SecureImage'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
+import { formatLocalDateTime, formatLocalTime } from '../lib/time'
 import {
   getNativeBackgroundStatus,
   isAndroidNativeApp,
@@ -508,7 +509,7 @@ export function DeviceGuard() {
       setPreview({
         title: `${incident.kind === 'video' ? 'Intruder Short Video' : 'Intruder Photo'} — Attempt #${incident.attempts}`,
         kind: incident.kind === 'video' ? 'video' : 'photo',
-        meta: `Captured ${new Date(incident.created_at).toLocaleString()} on ${incident.device_label || 'device'}${
+        meta: `Captured ${formatLocalDateTime(incident.created_at)} on ${incident.device_label || 'device'}${
           incident.latitude ? ` · GPS ${incident.latitude}, ${incident.longitude}` : ''
         }`,
         url,
@@ -525,7 +526,7 @@ export function DeviceGuard() {
       setPreview({
         title: `Live Unlock Face — ${log.actor}`,
         kind: 'photo',
-        meta: `Captured at unlock on ${new Date(log.created_at).toLocaleString()} (${log.device_label || 'device'})`,
+        meta: `Captured at unlock on ${formatLocalDateTime(log.created_at)} (${log.device_label || 'device'})`,
         url,
       })
     } catch (err) {
@@ -1059,8 +1060,8 @@ export function DeviceGuard() {
                           )}
                         </div>
                         <p className="mt-0.5 text-xs text-slate-400">
-                          {g.relationship || 'Guest'} · {g.last_used_at ? `Last used ${new Date(g.last_used_at).toLocaleString()}` : 'Never used'}
-                          {g.expires_at ? ` · Expires ${new Date(g.expires_at).toLocaleString()}` : ''}
+                          {g.relationship || 'Guest'} · {g.last_used_at ? `Last used ${formatLocalDateTime(g.last_used_at)}` : 'Never used'}
+                          {g.expires_at ? ` · Expires ${formatLocalDateTime(g.expires_at)}` : ''}
                         </p>
                       </div>
                     </div>
@@ -1212,7 +1213,7 @@ export function DeviceGuard() {
                       )}
                     </div>
                     <p className="mt-1 text-xs text-slate-400">
-                      {inc.device_label || 'Device'} · {new Date(inc.created_at).toLocaleString()}
+                      {inc.device_label || 'Device'} · {formatLocalDateTime(inc.created_at)}
                       {inc.latitude && inc.longitude ? ` · GPS ${Number(inc.latitude).toFixed(4)}, ${Number(inc.longitude).toFixed(4)}` : ''}
                     </p>
                   </div>
@@ -1299,7 +1300,7 @@ export function DeviceGuard() {
                         <Camera size={12} /> View unlock face
                       </button>
                     )}
-                    <time className="text-slate-500">{new Date(log.created_at).toLocaleString()}</time>
+                    <time className="text-slate-500">{formatLocalDateTime(log.created_at)}</time>
                   </div>
                 </div>
                 {log.actions && log.actions.length > 0 && (
@@ -1307,7 +1308,7 @@ export function DeviceGuard() {
                     {log.actions.map((act, idx) => (
                       <div key={idx} className="flex items-center justify-between gap-2">
                         <span>{act.action}</span>
-                        <time className="text-slate-500">{new Date(act.at).toLocaleTimeString()}</time>
+                        <time className="text-slate-500">{formatLocalTime(act.at)}</time>
                       </div>
                     ))}
                   </div>

@@ -6,6 +6,7 @@ import type React from 'react'
 import { Link } from 'react-router-dom'
 import { useRealtime } from '../hooks/useRealtime'
 import { api } from '../lib/api'
+import { formatLocalTime } from '../lib/time'
 
 type LiveState = { online: boolean; battery_percent: number | null; network_type: string; updated_at: string }
 type LocationCheck = { zones_checked: number; outside_zones: string[] }
@@ -305,7 +306,7 @@ export function LiveProtection() {
       <div className="mt-4 flex items-center gap-2 text-xs text-slate-400">
         <Radio size={14} className={connected ? 'text-lime' : 'text-coral'} />
         {connected ? 'Private live stream connected' : 'Reconnecting to private live stream'}
-        {status.data && <span>- Last synced {new Date(status.data.updated_at).toLocaleTimeString()}</span>}
+        {status.data && <span>- Last synced {formatLocalTime(status.data.updated_at)}</span>}
       </div>
       <section className="glass mt-5 rounded-lg p-6">
         <div className="flex flex-wrap items-start justify-between gap-5">
@@ -318,7 +319,7 @@ export function LiveProtection() {
         {briefing.data && <div className="mt-5 rounded-md border border-cyan/30 bg-cyan/5 p-4">
           <p className="text-xs font-semibold text-cyan">AI BRIEFING - SCORE {briefing.data.score}</p>
           <p className="mt-2 whitespace-pre-line text-sm leading-7 text-slate-200">{briefing.data.answer}</p>
-          <p className="mt-3 text-xs text-slate-500">Generated {new Date(briefing.data.generated_at).toLocaleTimeString()} from your current workspace records.</p>
+          <p className="mt-3 text-xs text-slate-500">Generated {formatLocalTime(briefing.data.generated_at)} from your current workspace records.</p>
         </div>}
       </section>
       <section className="glass mt-5 rounded-lg p-6">

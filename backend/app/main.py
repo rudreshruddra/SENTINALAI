@@ -104,8 +104,29 @@ def public_status():
 
 apk_file = BACKEND_DIR.parent / "frontend" / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
 GITHUB_RELEASE_API = "https://api.github.com/repos/rudreshruddra/SENTINALAI/releases/tags/latest-apk"
+GITHUB_COMMITS_API = "https://api.github.com/repos/rudreshruddra/SENTINALAI/commits?sha=main&per_page=6"
 GITHUB_APK_DIRECT_URL = "https://github.com/rudreshruddra/SENTINALAI/releases/download/latest-apk/SentinelAI.apk"
 _apk_cache: dict = {"ts": 0.0, "data": None}
+
+
+def _fetch_recent_changelog() -> list[dict]:
+    try:
+        req = urllib.request.Request(
+            GITHUB_COMMITS_API,
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "SentinelAI-Backend"},
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            commits = json.loads(resp.read().decode("utf-8"))
+        out = []
+        for c in commits[:6]:
+            msg = str((c.get("commit") or {}).get("message") or "").splitlines()[0].strip()
+            date_str = str(((c.get("commit") or {}).get("author") or {}).get("date") or "")
+            sha = str(c.get("sha") or "")[:7]
+            if msg:
+                out.append({"sha": sha, "message": msg, "date": date_str})
+        return out
+    except Exception:
+        return []
 
 
 def _fetch_github_release_apk() -> dict | None:
@@ -128,11 +149,13 @@ def _fetch_github_release_apk() -> dict | None:
             version_ts = int(datetime.fromisoformat(updated_str.replace("Z", "+00:00")).timestamp())
         except Exception:
             version_ts = int(time.time())
+        changelog = _fetch_recent_changelog()
         info = {
             "available": True,
             "version_ts": version_ts,
             "version_name": rel.get("name") or "SentinelAI Android Latest",
             "release_notes": rel.get("body") or "Latest 24/7 Cloud SentinelAI Android APK.",
+            "changelog": changelog,
             "size_bytes": int(apk_asset.get("size") or 0),
             "download_url": "/download/sentinelai.apk",
             "direct_url": apk_asset.get("browser_download_url") or GITHUB_APK_DIRECT_URL,

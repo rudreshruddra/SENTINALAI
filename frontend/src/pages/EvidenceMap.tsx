@@ -20,6 +20,7 @@ import { Link } from 'react-router-dom'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { SecureImage } from '../components/SecureImage'
 import { api, apiError } from '../lib/api'
+import { formatLocalDateTime } from '../lib/time'
 
 type Incident = {
   id: number
@@ -768,7 +769,7 @@ export function EvidenceMap() {
 
                   <p className="text-sm font-medium text-white">{item.device_label || 'Unknown device'}</p>
                   <p className="text-xs text-slate-400">
-                    {item.attempts} attempt(s) · {new Date(item.created_at).toLocaleString()}
+                    {item.attempts} attempt(s) · {formatLocalDateTime(item.created_at)}
                   </p>
 
                   {item.latitude && item.longitude && (

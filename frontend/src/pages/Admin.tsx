@@ -18,6 +18,7 @@ import {
 import { useState } from 'react'
 import { Area, AreaChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, apiError, fetchEvidenceBlobUrl } from '../lib/api'
+import { formatLocalDateTime } from '../lib/time'
 
 type Overview = {
   users: number
@@ -217,7 +218,7 @@ export function Admin() {
                     </div>
                     <div className="text-right text-xs text-slate-500">
                       <p className="text-cyan">{ev.user_email}</p>
-                      <time>{new Date(ev.occurred_at).toLocaleString()}</time>
+                      <time>{formatLocalDateTime(ev.occurred_at)}</time>
                     </div>
                   </div>
                 ))
@@ -326,7 +327,7 @@ export function Admin() {
                         {item.kind === 'video' ? 'Intruder Video' : 'Intruder Photo'} · {item.attempts} failed attempts
                       </p>
                       <p className="text-xs text-slate-400">
-                        Owner: <span className="text-cyan">{item.user_name} ({item.user_email})</span> · {item.device_label} · {new Date(item.created_at).toLocaleString()}
+                        Owner: <span className="text-cyan">{item.user_name} ({item.user_email})</span> · {item.device_label} · {formatLocalDateTime(item.created_at)}
                       </p>
                     </div>
                   </div>
@@ -374,7 +375,7 @@ export function Admin() {
                 </div>
                 <div className="text-right text-xs text-slate-500">
                   <p className="text-cyan">{ev.user_email}</p>
-                  <time>{new Date(ev.occurred_at).toLocaleString()}</time>
+                  <time>{formatLocalDateTime(ev.occurred_at)}</time>
                 </div>
               </div>
             ))}
