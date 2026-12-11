@@ -7,7 +7,7 @@ function resolveApiBase() {
   if (configured) return configured.replace(/\/$/, '')
   if (typeof window !== 'undefined') {
     const host = window.location.hostname
-    if (host.endsWith('.vercel.app')) return CLOUD_API_BASE
+    if (host.endsWith('.vercel.app') || host.endsWith('.github.io')) return CLOUD_API_BASE
     if (window.location.protocol.startsWith('http') && window.location.port !== '5173' && window.location.port !== '5174') {
       return `${window.location.origin}/api/v1`
     }

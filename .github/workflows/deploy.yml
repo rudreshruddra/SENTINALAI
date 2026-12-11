@@ -380,9 +380,10 @@ jobs:
         with: { node-version: '22' }
       - name: Build production frontend & inject report history
         env:
-          VITE_API_URL: /api/v1
+          VITE_API_URL: https://sentinelai-backend-wlsj.onrender.com/api/v1
         run: |
-          npm ci --prefix frontend && npm run --prefix frontend build
+          npm ci --prefix frontend && npm --prefix frontend run build -- --base=/SENTINALAI/
+          cp frontend/dist/index.html frontend/dist/404.html
       - uses: actions/download-artifact@v8
         with:
           name: final-qa-bundle
