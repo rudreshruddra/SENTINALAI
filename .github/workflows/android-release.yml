@@ -60,6 +60,9 @@ jobs:
           fi
 
       - name: Build Signed Release APK & AAB
+        env:
+          ANDROID_VERSION_CODE: ${{ github.run_number }}
+          ANDROID_VERSION_NAME: 1.1.${{ github.run_number }}
         run: |
           echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > frontend/android/local.properties
           chmod +x frontend/android/gradlew
