@@ -1,58 +1,108 @@
 package com.praneethpw.sentinelai;
 
 import android.Manifest;
+import android.app.AppOpsManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.graphics.ImageFormat;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
 import android.location.Location;
 import android.location.LocationManager;
+import android.media.Image;
+import android.media.ImageReader;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Process;
+import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 24/7 Always-On Android Foreground Protection Service.
- * Runs persistently even when the SentinelAI app UI is closed or swiped away,
- * keeping live GPS/geofence telemetry and security heartbeat active until the
- * owner explicitly disables it in settings.
+ * 24/7 Always-On Android Live Device Monitor Foreground Service.
+ * - Continuously tracks live GPS & geofence updates even when SentinelAI is closed.
+ * - Monitors foreground apps opened across the whole device via UsageStatsManager.
+ * - On phone unlock or app switch, captures best-effort front-camera snapshot via Camera2
+ *   and uploads to SentinelAI backend, which checks against Owner Face and alerts on non-owners.
  */
 public class SentinelGuardService extends Service {
     public static final String PREFS = "sentinel_bg_guard";
     public static final String KEY_ENABLED = "always_on_enabled";
     public static final String KEY_AUTO_BOOT = "auto_start_boot";
     public static final String KEY_AUTO_GPS_INTRUDER = "auto_gps_intruder";
+    public static final String KEY_LIVE_APP_MONITOR = "live_app_monitor";
     public static final String KEY_API_BASE = "api_base";
     public static final String KEY_TOKEN = "auth_token";
 
     private static final String CHANNEL_ID = "sentinel_always_on_channel";
     private static final int NOTIFICATION_ID = 4041;
-    private static final long INTERVAL_MS = 60_000L;
+    private static final long GPS_INTERVAL_MS = 60_000L;
+    private static final long APP_POLL_INTERVAL_MS = 15_000L;
+    private static final long MIN_FACE_CAPTURE_GAP_MS = 35_000L;
 
     public static volatile boolean isRunning = false;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
-    private final Runnable heartbeatTask = new Runnable() {
+    private HandlerThread cameraThread;
+    private Handler cameraHandler;
+    private String lastReportedPackage = "";
+    private long lastFaceCaptureMs = 0L;
+
+    private final BroadcastReceiver unlockReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent != null && Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+                executor.execute(() -> {
+                    sendAppActivity("Device Screen Unlocked", "android.lockscreen", "device_unlocked");
+                    tryBackgroundFaceCapture("Device Unlock", "android.lockscreen");
+                });
+            }
+        }
+    };
+
+    private final Runnable gpsHeartbeatTask = new Runnable() {
         @Override
         public void run() {
             if (!isRunning) return;
             executor.execute(() -> sendBackgroundTelemetry());
-            handler.postDelayed(this, INTERVAL_MS);
+            handler.postDelayed(this, GPS_INTERVAL_MS);
+        }
+    };
+
+    private final Runnable appMonitorTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!isRunning) return;
+            executor.execute(() -> pollForegroundAppUsage());
+            handler.postDelayed(this, APP_POLL_INTERVAL_MS);
         }
     };
 
@@ -60,6 +110,13 @@ public class SentinelGuardService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        cameraThread = new HandlerThread("SentinelBgCamera");
+        cameraThread.start();
+        cameraHandler = new Handler(cameraThread.getLooper());
+        try {
+            registerReceiver(unlockReceiver, new IntentFilter(Intent.ACTION_USER_PRESENT));
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
@@ -69,22 +126,45 @@ public class SentinelGuardService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        boolean fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-        boolean coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-        if (!fine && !coarse) {
+        boolean hasLoc = hasLocationPermission(this);
+        boolean hasCam = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        if (!hasLoc && !hasCam) {
             stopSelf();
             return START_NOT_STICKY;
         }
         try {
-            startForeground(NOTIFICATION_ID, buildNotification());
+            Notification notif = buildNotification();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                int fgsTypes = 0;
+                if (hasLoc) fgsTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+                if (hasCam && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    fgsTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+                }
+                startForeground(NOTIFICATION_ID, notif, fgsTypes);
+            } else {
+                startForeground(NOTIFICATION_ID, notif);
+            }
         } catch (RuntimeException e) {
-            stopSelf();
-            return START_NOT_STICKY;
+            // Fallback to location-only FGS if Android restricts camera FGS type in background
+            if (hasLoc && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+                } catch (RuntimeException e2) {
+                    stopSelf();
+                    return START_NOT_STICKY;
+                }
+            } else {
+                stopSelf();
+                return START_NOT_STICKY;
+            }
         }
+
         if (!isRunning) {
             isRunning = true;
-            handler.removeCallbacks(heartbeatTask);
-            handler.post(heartbeatTask);
+            handler.removeCallbacks(gpsHeartbeatTask);
+            handler.removeCallbacks(appMonitorTask);
+            handler.post(gpsHeartbeatTask);
+            handler.postDelayed(appMonitorTask, 5000L);
         }
         return START_STICKY;
     }
@@ -92,7 +172,15 @@ public class SentinelGuardService extends Service {
     @Override
     public void onDestroy() {
         isRunning = false;
-        handler.removeCallbacks(heartbeatTask);
+        handler.removeCallbacks(gpsHeartbeatTask);
+        handler.removeCallbacks(appMonitorTask);
+        try {
+            unregisterReceiver(unlockReceiver);
+        } catch (Exception ignored) {
+        }
+        if (cameraThread != null) {
+            cameraThread.quitSafely();
+        }
         executor.shutdownNow();
         super.onDestroy();
     }
@@ -102,14 +190,32 @@ public class SentinelGuardService extends Service {
         return null;
     }
 
+    public static boolean hasLocationPermission(Context ctx) {
+        return ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static boolean hasUsageStatsPermission(Context ctx) {
+        try {
+            AppOpsManager appOps = (AppOpsManager) ctx.getSystemService(Context.APP_OPS_SERVICE);
+            if (appOps == null) return false;
+            int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.getPackageName())
+                    : appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.getPackageName());
+            return mode == AppOpsManager.MODE_ALLOWED;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID,
-                    "SentinelAI 24/7 Device Protection",
+                    "SentinelAI 24/7 Live Device Monitor",
                     NotificationManager.IMPORTANCE_LOW
             );
-            ch.setDescription("Keeps SentinelAI live GPS and intrusion monitoring active even when the app is closed.");
+            ch.setDescription("Monitors live GPS, app activity, and non-owner face checks 24/7.");
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) nm.createNotificationChannel(ch);
         }
@@ -125,13 +231,29 @@ public class SentinelGuardService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("SentinelAI 24/7 Shield Active")
-                .setContentText("Monitoring device security & live GPS even while app is closed.")
+                .setContentTitle("SentinelAI 24/7 Live Device Monitor")
+                .setContentText("Monitoring app activity, GPS & device security in background.")
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setOngoing(true)
                 .setContentIntent(pi)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .build();
+    }
+
+    private Location getBestLocation() {
+        if (!hasLocationPermission(this)) return null;
+        try {
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return null;
+            Location loc = null;
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+            }
+            if (loc == null) loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+            return loc;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void sendBackgroundTelemetry() {
@@ -141,15 +263,7 @@ public class SentinelGuardService extends Service {
             String token = prefs.getString(KEY_TOKEN, "");
             if (apiBase == null || apiBase.isEmpty() || token == null || token.isEmpty()) return;
 
-            boolean fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-            boolean coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-            if (!fine && !coarse) return;
-
-            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
-            if (lm == null) return;
-            Location loc = null;
-            if (fine) loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-            if (loc == null) loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+            Location loc = getBestLocation();
             if (loc == null) return;
 
             URL url = new URL(apiBase.replaceAll("/$", "") + "/location/update");
@@ -170,7 +284,233 @@ public class SentinelGuardService extends Service {
             conn.getResponseCode();
             conn.disconnect();
         } catch (Exception ignored) {
-            // Silently retry on next 60s cycle when network is available
         }
+    }
+
+    private void pollForegroundAppUsage() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (!prefs.getBoolean(KEY_LIVE_APP_MONITOR, true)) return;
+            if (!hasUsageStatsPermission(this)) return;
+
+            UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
+            if (usm == null) return;
+
+            long end = System.currentTimeMillis();
+            long begin = end - 20_000L;
+            UsageEvents events = usm.queryEvents(begin, end);
+            if (events == null) return;
+
+            String latestPkg = null;
+            UsageEvents.Event ev = new UsageEvents.Event();
+            while (events.hasNextEvent()) {
+                events.getNextEvent(ev);
+                if (ev.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND
+                        || ev.getEventType() == UsageEvents.Event.ACTIVITY_RESUMED) {
+                    latestPkg = ev.getPackageName();
+                }
+            }
+            if (latestPkg == null || latestPkg.isEmpty()) return;
+            if (latestPkg.equals(getPackageName())
+                    || latestPkg.contains("launcher")
+                    || latestPkg.equals("com.android.systemui")
+                    || latestPkg.equals(lastReportedPackage)) {
+                return;
+            }
+            lastReportedPackage = latestPkg;
+            String appLabel = resolveAppLabel(latestPkg);
+            sendAppActivity(appLabel, latestPkg, "app_opened");
+            tryBackgroundFaceCapture(appLabel, latestPkg);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String resolveAppLabel(String pkg) {
+        try {
+            PackageManager pm = getPackageManager();
+            ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
+            CharSequence label = pm.getApplicationLabel(info);
+            return label != null ? label.toString() : pkg;
+        } catch (Exception e) {
+            return pkg;
+        }
+    }
+
+    private String escapeJson(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ");
+    }
+
+    private void sendAppActivity(String appName, String pkgName, String kind) {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String apiBase = prefs.getString(KEY_API_BASE, "");
+            String token = prefs.getString(KEY_TOKEN, "");
+            if (apiBase == null || apiBase.isEmpty() || token == null || token.isEmpty()) return;
+
+            Location loc = getBestLocation();
+            String lat = loc != null ? String.valueOf(loc.getLatitude()) : "";
+            String lon = loc != null ? String.valueOf(loc.getLongitude()) : "";
+            String devLabel = Build.MANUFACTURER + " " + Build.MODEL;
+
+            URL url = new URL(apiBase.replaceAll("/$", "") + "/guard/device-monitor/activity");
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+
+            String payload = "{\"app_name\":\"" + escapeJson(appName)
+                    + "\",\"package_name\":\"" + escapeJson(pkgName)
+                    + "\",\"event_kind\":\"" + escapeJson(kind)
+                    + "\",\"device_label\":\"" + escapeJson(devLabel)
+                    + "\",\"latitude\":\"" + escapeJson(lat)
+                    + "\",\"longitude\":\"" + escapeJson(lon) + "\"}";
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload.getBytes(StandardCharsets.UTF_8));
+            }
+            conn.getResponseCode();
+            conn.disconnect();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void tryBackgroundFaceCapture(String appName, String pkgName) {
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - lastFaceCaptureMs < MIN_FACE_CAPTURE_GAP_MS) return;
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        lastFaceCaptureMs = nowMs;
+
+        try {
+            CameraManager manager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+            if (manager == null) return;
+            String frontId = null;
+            for (String id : manager.getCameraIdList()) {
+                CameraCharacteristics ch = manager.getCameraCharacteristics(id);
+                Integer facing = ch.get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                    frontId = id;
+                    break;
+                }
+            }
+            if (frontId == null) return;
+
+            final ImageReader reader = ImageReader.newInstance(480, 360, ImageFormat.JPEG, 1);
+            reader.setOnImageAvailableListener(imgReader -> {
+                Image img = null;
+                try {
+                    img = imgReader.acquireLatestImage();
+                    if (img != null) {
+                        ByteBuffer buf = img.getPlanes()[0].getBuffer();
+                        byte[] bytes = new byte[buf.remaining()];
+                        buf.get(bytes);
+                        executor.execute(() -> uploadFaceSnapshot(bytes, appName, pkgName));
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (img != null) img.close();
+                    imgReader.close();
+                }
+            }, cameraHandler);
+
+            manager.openCamera(frontId, new CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(@NonNull CameraDevice camera) {
+                    try {
+                        CaptureRequest.Builder req = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                        req.addTarget(reader.getSurface());
+                        req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                        camera.createCaptureSession(Collections.singletonList(reader.getSurface()), new CameraCaptureSession.StateCallback() {
+                            @Override
+                            public void onConfigured(@NonNull CameraCaptureSession session) {
+                                try {
+                                    session.capture(req.build(), new CameraCaptureSession.CaptureCallback() {}, cameraHandler);
+                                    cameraHandler.postDelayed(camera::close, 1200L);
+                                } catch (Exception e) {
+                                    camera.close();
+                                }
+                            }
+
+                            @Override
+                            public void onConfigureFailed(@NonNull CameraCaptureSession session) {
+                                camera.close();
+                                reader.close();
+                            }
+                        }, cameraHandler);
+                    } catch (Exception e) {
+                        camera.close();
+                        reader.close();
+                    }
+                }
+
+                @Override
+                public void onDisconnected(@NonNull CameraDevice camera) {
+                    camera.close();
+                    reader.close();
+                }
+
+                @Override
+                public void onError(@NonNull CameraDevice camera, int error) {
+                    camera.close();
+                    reader.close();
+                }
+            }, cameraHandler);
+        } catch (Exception ignored) {
+            // Android 14/15/16 may restrict background camera if another app holds camera; fail gracefully
+        }
+    }
+
+    private void uploadFaceSnapshot(byte[] jpegBytes, String appName, String pkgName) {
+        if (jpegBytes == null || jpegBytes.length < 500) return;
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String apiBase = prefs.getString(KEY_API_BASE, "");
+            String token = prefs.getString(KEY_TOKEN, "");
+            if (apiBase == null || apiBase.isEmpty() || token == null || token.isEmpty()) return;
+
+            Location loc = getBestLocation();
+            String lat = loc != null ? String.valueOf(loc.getLatitude()) : "";
+            String lon = loc != null ? String.valueOf(loc.getLongitude()) : "";
+            String devLabel = Build.MANUFACTURER + " " + Build.MODEL;
+            String boundary = "----SentinelBoundary" + System.currentTimeMillis();
+
+            URL url = new URL(apiBase.replaceAll("/$", "") + "/guard/device-monitor/snapshot");
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(10000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                writeFormField(os, boundary, "app_name", appName);
+                writeFormField(os, boundary, "package_name", pkgName);
+                writeFormField(os, boundary, "device_label", devLabel);
+                writeFormField(os, boundary, "latitude", lat);
+                writeFormField(os, boundary, "longitude", lon);
+
+                String fileHeader = "--" + boundary + "\r\n"
+                        + "Content-Disposition: form-data; name=\"file\"; filename=\"monitor-face.jpg\"\r\n"
+                        + "Content-Type: image/jpeg\r\n\r\n";
+                os.write(fileHeader.getBytes(StandardCharsets.UTF_8));
+                os.write(jpegBytes);
+                os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            }
+            conn.getResponseCode();
+            conn.disconnect();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void writeFormField(OutputStream os, String boundary, String name, String value) throws Exception {
+        String part = "--" + boundary + "\r\n"
+                + "Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n"
+                + (value != null ? value : "") + "\r\n";
+        os.write(part.getBytes(StandardCharsets.UTF_8));
     }
 }

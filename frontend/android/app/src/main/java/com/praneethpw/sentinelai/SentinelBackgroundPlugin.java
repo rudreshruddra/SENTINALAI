@@ -26,6 +26,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         boolean enabled = call.getBoolean("enabled", true);
         boolean autoBoot = call.getBoolean("autoStartOnBoot", true);
         boolean autoGpsIntruder = call.getBoolean("autoGpsOnIntruder", true);
+        boolean liveAppMonitor = call.getBoolean("liveAppMonitor", true);
         String apiBase = call.getString("apiBase", prefs.getString(SentinelGuardService.KEY_API_BASE, ""));
         String token = call.getString("token", prefs.getString(SentinelGuardService.KEY_TOKEN, ""));
 
@@ -33,15 +34,16 @@ public class SentinelBackgroundPlugin extends Plugin {
                 .putBoolean(SentinelGuardService.KEY_ENABLED, enabled)
                 .putBoolean(SentinelGuardService.KEY_AUTO_BOOT, autoBoot)
                 .putBoolean(SentinelGuardService.KEY_AUTO_GPS_INTRUDER, autoGpsIntruder)
+                .putBoolean(SentinelGuardService.KEY_LIVE_APP_MONITOR, liveAppMonitor)
                 .putString(SentinelGuardService.KEY_API_BASE, apiBase != null ? apiBase : "")
                 .putString(SentinelGuardService.KEY_TOKEN, token != null ? token : "")
                 .apply();
 
         Intent svc = new Intent(ctx, SentinelGuardService.class);
-        boolean fine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
-        boolean coarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        boolean hasLoc = SentinelGuardService.hasLocationPermission(ctx);
+        boolean hasCam = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
         boolean started = false;
-        if (enabled && (fine || coarse)) {
+        if (enabled && (hasLoc || hasCam)) {
             try {
                 ContextCompat.startForegroundService(ctx, svc);
                 started = true;
@@ -59,6 +61,8 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("enabled", enabled);
         ret.put("autoStartOnBoot", autoBoot);
         ret.put("autoGpsOnIntruder", autoGpsIntruder);
+        ret.put("liveAppMonitor", liveAppMonitor);
+        ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
         ret.put("running", started);
         call.resolve(ret);
     }
@@ -78,9 +82,23 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("enabled", prefs.getBoolean(SentinelGuardService.KEY_ENABLED, false));
         ret.put("autoStartOnBoot", prefs.getBoolean(SentinelGuardService.KEY_AUTO_BOOT, true));
         ret.put("autoGpsOnIntruder", prefs.getBoolean(SentinelGuardService.KEY_AUTO_GPS_INTRUDER, true));
+        ret.put("liveAppMonitor", prefs.getBoolean(SentinelGuardService.KEY_LIVE_APP_MONITOR, true));
+        ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
         ret.put("running", SentinelGuardService.isRunning);
         ret.put("ignoringBatteryOptimizations", ignoringBattery);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void requestUsageAccess(PluginCall call) {
+        Context ctx = getContext();
+        try {
+            Intent intent = new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception ignored) {
+        }
+        call.resolve(new JSObject().put("ok", true));
     }
 
     @PluginMethod

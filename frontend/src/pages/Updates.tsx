@@ -8,6 +8,11 @@ import { formatLocalDateTime } from '../lib/time'
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
   {
     tag: 'NEW',
+    title: '24/7 Live Device Monitor (Whole-Phone App & Face Tracking)',
+    detail: 'Monitors which apps are opened on your phone (WhatsApp, Instagram, Gallery, Settings, Chrome, etc.) even when SentinelAI is closed, runs background non-owner face checks on unlock/app switch, saves intruder photos to Evidence & Map, and logs every app used in Threats.',
+  },
+  {
+    tag: 'NEW',
     title: '24/7 Cloud Connection (No Laptop or USB Needed)',
     detail: 'Your mobile app and web dashboard now run 24/7 on the cloud — works on 4G/5G or any Wi-Fi even when your laptop is completely shut down.',
   },

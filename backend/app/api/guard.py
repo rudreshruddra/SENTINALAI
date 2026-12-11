@@ -987,3 +987,99 @@ def access_logs(user: User = Depends(current_user), db: Session = Depends(get_db
             "ended_at": log.ended_at, "created_at": log.created_at,
         })
     return result
+
+
+class DeviceMonitorActivityIn(BaseModel):
+    app_name: str = Field(min_length=1, max_length=120)
+    package_name: str = Field(default="", max_length=180)
+    event_kind: str = Field(default="app_opened", max_length=40)
+    device_label: str = Field(default="Android Device", max_length=160)
+    latitude: str = Field(default="", max_length=32)
+    longitude: str = Field(default="", max_length=32)
+
+
+@router.post("/device-monitor/activity")
+async def record_device_monitor_activity(
+    body: DeviceMonitorActivityIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Logs foreground app usage detected by Android 24/7 UsageStatsManager Live Device Monitor."""
+    sensitive_keywords = ("whatsapp", "instagram", "gallery", "photos", "settings", "bank", "pay", "mail", "messages", "contacts", "files", "chrome")
+    lower_pkg = f"{body.app_name} {body.package_name}".lower()
+    is_sensitive = any(k in lower_pkg for k in sensitive_keywords)
+    loc_str = f" · GPS: {body.latitude}, {body.longitude}" if (body.latitude and body.longitude) else ""
+    title = (
+        f"Live Device Monitor: Phone unlocked"
+        if body.event_kind == "device_unlocked"
+        else f"Live Device Monitor: Opened {body.app_name}"
+    )
+    desc = f"App used: {body.app_name} ({body.package_name or 'system'}) on {body.device_label}{loc_str}."
+    await record_event(
+        db,
+        user,
+        title,
+        "medium" if is_sensitive else "low",
+        desc,
+    )
+    return {"ok": True, "sensitive": is_sensitive}
+
+
+@router.post("/device-monitor/snapshot")
+async def record_device_monitor_snapshot(
+    background: BackgroundTasks,
+    file: UploadFile = File(...),
+    app_name: str = Form("Unknown App"),
+    package_name: str = Form(""),
+    device_label: str = Form("Android Device"),
+    latitude: str = Form(""),
+    longitude: str = Form(""),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Receives a live background front-camera face capture, compares against Owner Face,
+    and saves non-owner faces directly into Evidence & Threats with the exact app used."""
+    content = await file.read()
+    if not content or len(content) > MAX_EVIDENCE_BYTES:
+        raise HTTPException(400, "Invalid snapshot image")
+
+    # Compare against enrolled owner face if available
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    owner_sig = (profile.face_signature if profile else "") or ""
+    captured_sig = compute_face_signature(content)
+    if owner_sig and captured_sig and is_same_face(captured_sig, owner_sig):
+        return {"ok": True, "is_owner": True, "saved_threat": False}
+
+    # Non-owner face detected! Save evidence photo + create High Threat alert with app name
+    ev_dir = Path(get_settings().evidence_dir)
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"monitor-{user.id}-{uuid4().hex[:10]}.jpg"
+    (ev_dir / fname).write_bytes(content)
+
+    inc = IntrusionIncident(
+        user_id=user.id,
+        kind="photo",
+        attempts=1,
+        evidence_file=fname,
+        content_type="image/jpeg",
+        device_label=f"{device_label} (Used: {app_name})",
+        latitude=latitude[:32],
+        longitude=longitude[:32],
+        alarm_triggered=False,
+        reviewed=False,
+    )
+    db.add(inc)
+    db.commit()
+    db.refresh(inc)
+
+    loc_str = f" · GPS: {latitude}, {longitude}" if (latitude and longitude) else ""
+    await record_event(
+        db,
+        user,
+        f"Non-Owner Face Detected Using {app_name}",
+        "high",
+        f"Live Device Monitor captured a non-owner face while '{app_name}' ({package_name or 'android'}) was open on {device_label}{loc_str}. Saved to Evidence & Map.",
+        background=background,
+        email=True,
+    )
+    return {"ok": True, "is_owner": False, "saved_threat": True, "incident_id": inc.id}

@@ -6,17 +6,28 @@ type SentinelBackgroundNative = {
     enabled: boolean
     autoStartOnBoot: boolean
     autoGpsOnIntruder: boolean
+    liveAppMonitor: boolean
     apiBase: string
     token: string
-  }): Promise<{ enabled: boolean; autoStartOnBoot: boolean; autoGpsOnIntruder: boolean; running: boolean }>
+  }): Promise<{
+    enabled: boolean
+    autoStartOnBoot: boolean
+    autoGpsOnIntruder: boolean
+    liveAppMonitor: boolean
+    hasUsageAccess: boolean
+    running: boolean
+  }>
   getStatus(): Promise<{
     enabled: boolean
     autoStartOnBoot: boolean
     autoGpsOnIntruder: boolean
+    liveAppMonitor: boolean
+    hasUsageAccess: boolean
     running: boolean
     ignoringBatteryOptimizations: boolean
   }>
   requestBatteryExemption(): Promise<{ ok: boolean }>
+  requestUsageAccess(): Promise<{ ok: boolean }>
 }
 
 const NativeBg = registerPlugin<SentinelBackgroundNative>('SentinelBackground')
@@ -25,6 +36,7 @@ export type PersistentShieldPrefs = {
   alwaysOnEnabled: boolean
   autoStartOnBoot: boolean
   autoGpsOnIntruder: boolean
+  liveAppMonitor: boolean
   updatedAt: string
 }
 
@@ -34,6 +46,7 @@ const DEFAULT_PREFS: PersistentShieldPrefs = {
   alwaysOnEnabled: true,
   autoStartOnBoot: true,
   autoGpsOnIntruder: true,
+  liveAppMonitor: true,
   updatedAt: '',
 }
 
@@ -54,6 +67,7 @@ export function loadPersistentShieldPrefs(): PersistentShieldPrefs {
       alwaysOnEnabled: typeof parsed.alwaysOnEnabled === 'boolean' ? parsed.alwaysOnEnabled : true,
       autoStartOnBoot: typeof parsed.autoStartOnBoot === 'boolean' ? parsed.autoStartOnBoot : true,
       autoGpsOnIntruder: typeof parsed.autoGpsOnIntruder === 'boolean' ? parsed.autoGpsOnIntruder : true,
+      liveAppMonitor: typeof parsed.liveAppMonitor === 'boolean' ? parsed.liveAppMonitor : true,
       updatedAt: parsed.updatedAt || '',
     }
   } catch {
@@ -81,6 +95,7 @@ export async function syncNativeBackgroundService(prefs?: PersistentShieldPrefs)
       enabled: active.alwaysOnEnabled,
       autoStartOnBoot: active.autoStartOnBoot,
       autoGpsOnIntruder: active.autoGpsOnIntruder,
+      liveAppMonitor: active.liveAppMonitor,
       apiBase: API_BASE,
       token: getToken() || '',
     })
@@ -97,6 +112,8 @@ export async function getNativeBackgroundStatus() {
       enabled: p.alwaysOnEnabled,
       autoStartOnBoot: p.autoStartOnBoot,
       autoGpsOnIntruder: p.autoGpsOnIntruder,
+      liveAppMonitor: p.liveAppMonitor,
+      hasUsageAccess: false,
       running: false,
       ignoringBatteryOptimizations: true,
     }
@@ -111,6 +128,8 @@ export async function getNativeBackgroundStatus() {
       enabled: p.alwaysOnEnabled,
       autoStartOnBoot: p.autoStartOnBoot,
       autoGpsOnIntruder: p.autoGpsOnIntruder,
+      liveAppMonitor: p.liveAppMonitor,
+      hasUsageAccess: false,
       running: false,
       ignoringBatteryOptimizations: false,
     }
@@ -121,6 +140,15 @@ export async function requestAndroidBatteryExemption() {
   if (!isAndroidNativeApp()) return
   try {
     await NativeBg.requestBatteryExemption()
+  } catch {
+    // Ignore if unavailable
+  }
+}
+
+export async function requestAndroidUsageAccess() {
+  if (!isAndroidNativeApp()) return
+  try {
+    await NativeBg.requestUsageAccess()
   } catch {
     // Ignore if unavailable
   }

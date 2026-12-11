@@ -31,6 +31,7 @@ import {
   isAndroidNativeApp,
   loadPersistentShieldPrefs,
   requestAndroidBatteryExemption,
+  requestAndroidUsageAccess,
   saveAndApplyShieldPrefs,
   syncNativeBackgroundService,
   type PersistentShieldPrefs,
@@ -120,10 +121,16 @@ export function DeviceGuard() {
   const [anchorLabel, setAnchorLabel] = useState('Safe Anchor')
   const [trackingGps, setTrackingGps] = useState(false)
   const [shieldPrefs, setShieldPrefs] = useState<PersistentShieldPrefs>(() => loadPersistentShieldPrefs())
-  const [bgStatus, setBgStatus] = useState<{ native: boolean; running: boolean; ignoringBatteryOptimizations: boolean }>({
+  const [bgStatus, setBgStatus] = useState<{
+    native: boolean
+    running: boolean
+    ignoringBatteryOptimizations: boolean
+    hasUsageAccess: boolean
+  }>({
     native: isAndroidNativeApp(),
     running: false,
     ignoringBatteryOptimizations: true,
+    hasUsageAccess: false,
   })
 
   useEffect(() => {
@@ -132,6 +139,7 @@ export function DeviceGuard() {
         native: st.native,
         running: st.running,
         ignoringBatteryOptimizations: st.ignoringBatteryOptimizations,
+        hasUsageAccess: st.hasUsageAccess,
       })
     })
   }, [])
@@ -144,6 +152,7 @@ export function DeviceGuard() {
       native: st.native,
       running: st.running,
       ignoringBatteryOptimizations: st.ignoringBatteryOptimizations,
+      hasUsageAccess: st.hasUsageAccess,
     })
     setFeedback({
       kind: 'ok',
@@ -899,6 +908,29 @@ export function DeviceGuard() {
                   onChange={(e) => void updatePersistentShield({ autoStartOnBoot: e.target.checked })}
                 />
               </label>
+              <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
+                <span>
+                  <strong className="text-cyan">Live Device Monitor (Apps Used + Non-Owner Face Check)</strong>
+                  <span className="block text-[11px] text-slate-400">
+                    Detects which apps are opened on your phone (WhatsApp, Instagram, Gallery, etc.) even when SentinelAI is closed, and captures non-owner faces into Threats &amp; Evidence.
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0"
+                  checked={shieldPrefs.liveAppMonitor}
+                  onChange={(e) => void updatePersistentShield({ liveAppMonitor: e.target.checked })}
+                />
+              </label>
+              {bgStatus.native && !bgStatus.hasUsageAccess && (
+                <button
+                  type="button"
+                  onClick={() => void requestAndroidUsageAccess()}
+                  className="w-full rounded-md border border-cyan/40 bg-cyan/15 px-3 py-2 text-xs font-semibold text-cyan hover:bg-cyan/25"
+                >
+                  Grant App Usage Access (Required to detect which apps are opened)
+                </button>
+              )}
               {bgStatus.native && !bgStatus.ignoringBatteryOptimizations && (
                 <button
                   type="button"

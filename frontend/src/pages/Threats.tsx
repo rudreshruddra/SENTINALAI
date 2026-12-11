@@ -65,8 +65,8 @@ const PHASES: {
   },
   {
     key: 'device',
-    label: 'Device & Browser Telemetry',
-    subtitle: 'Connected browser presence, online/offline state changes, and general account events.',
+    label: 'Live Device & App Activity',
+    subtitle: 'Apps opened across your phone, screen unlocks, connected browser presence, and account events.',
     route: '/app/live',
     routeLabel: 'Open Live Protection',
     icon: Wifi,
@@ -76,6 +76,16 @@ const PHASES: {
 function classifyPhase(alert: Alert): PhaseKey {
   const text = `${alert.title} ${alert.description}`.toLowerCase()
   if (
+    text.includes('non-owner face') ||
+    text.includes('intruder') ||
+    text.includes('unauthorised unlock') ||
+    text.includes('wrong pin') ||
+    text.includes('duress') ||
+    text.includes('alarm')
+  ) {
+    return 'intruder'
+  }
+  if (
     text.includes('face') ||
     text.includes('access grant') ||
     text.includes('device access') ||
@@ -84,15 +94,6 @@ function classifyPhase(alert: Alert): PhaseKey {
     text.includes('device guard')
   ) {
     return 'access_face'
-  }
-  if (
-    text.includes('intruder') ||
-    text.includes('unauthorised unlock') ||
-    text.includes('wrong pin') ||
-    text.includes('duress') ||
-    text.includes('alarm')
-  ) {
-    return 'intruder'
   }
   if (
     text.includes('boundary') ||
