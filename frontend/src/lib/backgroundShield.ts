@@ -15,6 +15,7 @@ type SentinelBackgroundNative = {
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
     hasUsageAccess: boolean
+    usbDebugConnected?: boolean
     running: boolean
   }>
   getStatus(): Promise<{
@@ -23,9 +24,11 @@ type SentinelBackgroundNative = {
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
     hasUsageAccess: boolean
+    usbDebugConnected?: boolean
     running: boolean
     ignoringBatteryOptimizations: boolean
   }>
+  getUsbDebugStatus(): Promise<{ usbDebugConnected: boolean }>
   requestBatteryExemption(): Promise<{ ok: boolean }>
   requestUsageAccess(): Promise<{ ok: boolean }>
 }
@@ -53,6 +56,16 @@ const DEFAULT_PREFS: PersistentShieldPrefs = {
 export function isAndroidNativeApp(): boolean {
   try {
     return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android'
+  } catch {
+    return false
+  }
+}
+
+export async function getUsbDebugConnected(): Promise<boolean> {
+  if (!isAndroidNativeApp()) return false
+  try {
+    const res = await NativeBg.getUsbDebugStatus()
+    return Boolean(res?.usbDebugConnected)
   } catch {
     return false
   }

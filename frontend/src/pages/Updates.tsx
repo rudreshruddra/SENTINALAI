@@ -8,8 +8,8 @@ import { formatLocalDateTime } from '../lib/time'
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
   {
     tag: 'NEW',
-    title: 'Real-Time AI Draft & Whole-Project Live Mirroring (Laptop ↔ Mobile)',
-    detail: 'Everything you type or update — including AI Assistant draft messages, AI replies, Threats searches, Contacts drafts, deletions, and Guard changes — now mirrors live across your laptop and mobile devices in real time.',
+    title: 'USB-Paired Live Mirroring (Laptop ↔ USB Phone Only)',
+    detail: 'When your phone is plugged into your laptop with USB debugging, everything you type or update — including AI Assistant drafts, AI chats, Threats searches, Contacts drafts, adds, and deletes — mirrors live between laptop and that USB phone, while non-USB phones stay 100% independent.',
   },
   {
     tag: 'NEW',

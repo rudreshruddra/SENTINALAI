@@ -321,11 +321,13 @@ async def live_briefing(user: User = Depends(current_user), db: Session = Depend
     }
     return {"answer": await AIService().live_briefing(snapshot, score), "score": score, "generated_at": datetime.now(timezone.utc)}
 @router.websocket("/ws")
-async def websocket_feed(ws: WebSocket, token: str = Query(...)):
+async def websocket_feed(ws: WebSocket, token: str = Query(...), client: str = Query("web")):
     user_id = await run_in_threadpool(websocket_user_id, token)
     if not user_id:
         await ws.close(code=1008); return
-    await hub.connect(ws, user_id)
+    is_web = client != "android"
+    await hub.connect(ws, user_id, is_web=is_web)
+    await ws.send_json({"type": "usb_pair_status", "connected": hub.has_active_usb(user_id)})
     await hub.send_mirror_snapshot(ws, user_id)
     receive_task = asyncio.create_task(ws.receive())
     try:
@@ -341,8 +343,11 @@ async def websocket_feed(ws: WebSocket, token: str = Query(...)):
                 if raw_text and len(raw_text) <= 64_000:
                     try:
                         frame = json.loads(raw_text)
-                        if isinstance(frame, dict) and frame.get("type") == "ui_mirror":
-                            await hub.publish_except(user_id, ws, frame)
+                        if isinstance(frame, dict):
+                            if frame.get("type") == "usb_presence":
+                                await hub.set_usb_presence(ws, user_id, bool(frame.get("active")))
+                            elif frame.get("type") == "ui_mirror":
+                                await hub.publish_except(user_id, ws, frame)
                     except Exception:
                         pass
                 receive_task = asyncio.create_task(ws.receive())
@@ -353,3 +358,4 @@ async def websocket_feed(ws: WebSocket, token: str = Query(...)):
     finally:
         receive_task.cancel()
         hub.disconnect(ws)
+        await hub.broadcast_usb_status(user_id)

@@ -3,9 +3,11 @@ package com.praneethpw.sentinelai;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
@@ -63,6 +65,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("autoGpsOnIntruder", autoGpsIntruder);
         ret.put("liveAppMonitor", liveAppMonitor);
         ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
+        ret.put("usbDebugConnected", isUsbDebugConnected(ctx));
         ret.put("running", started);
         call.resolve(ret);
     }
@@ -84,9 +87,28 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("autoGpsOnIntruder", prefs.getBoolean(SentinelGuardService.KEY_AUTO_GPS_INTRUDER, true));
         ret.put("liveAppMonitor", prefs.getBoolean(SentinelGuardService.KEY_LIVE_APP_MONITOR, true));
         ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
+        ret.put("usbDebugConnected", isUsbDebugConnected(ctx));
         ret.put("running", SentinelGuardService.isRunning);
         ret.put("ignoringBatteryOptimizations", ignoringBattery);
         call.resolve(ret);
+    }
+
+    public static boolean isUsbDebugConnected(Context ctx) {
+        try {
+            int adb = Settings.Global.getInt(ctx.getContentResolver(), Settings.Global.ADB_ENABLED, 0);
+            if (adb != 1) return false;
+            Intent batteryStatus = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (batteryStatus == null) return false;
+            int plugged = batteryStatus.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+            return (plugged & BatteryManager.BATTERY_PLUGGED_USB) != 0;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    @PluginMethod
+    public void getUsbDebugStatus(PluginCall call) {
+        call.resolve(new JSObject().put("usbDebugConnected", isUsbDebugConnected(getContext())));
     }
 
     @PluginMethod

@@ -3,7 +3,7 @@ import { Bot, Send, ShieldCheck, Trash2, User } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type React from 'react'
 import { api, apiError } from '../lib/api'
-import { getLatestLiveMirror, sendLiveMirror, subscribeLiveMirror } from '../lib/liveMirror'
+import { getLatestLiveMirror, sendLiveMirror, subscribeLiveMirror, subscribeUsbMirrorStatus } from '../lib/liveMirror'
 
 type Turn = { role: 'user' | 'assistant'; content: string }
 type DraftMirror = { message: string }
@@ -20,10 +20,12 @@ export function Assistant() {
   const [message, setMessage] = useState(() => getLatestLiveMirror<DraftMirror>('ai_draft')?.message ?? '')
   const [turns, setTurns] = useState<Turn[]>(() => getLatestLiveMirror<ChatMirror>('ai_chat')?.turns ?? [])
   const [remotePending, setRemotePending] = useState(() => Boolean(getLatestLiveMirror<ChatMirror>('ai_chat')?.pending))
+  const [usbMirrorOn, setUsbMirrorOn] = useState(false)
   const [error, setError] = useState('')
   const draftTimer = useRef<number | null>(null)
 
   useEffect(() => {
+    const unsubUsb = subscribeUsbMirrorStatus(setUsbMirrorOn)
     const unsubDraft = subscribeLiveMirror<DraftMirror>('ai_draft', (data) => {
       if (typeof data?.message === 'string') setMessage(data.message)
     })
@@ -32,6 +34,7 @@ export function Assistant() {
       setRemotePending(Boolean(data?.pending))
     })
     return () => {
+      unsubUsb()
       unsubDraft()
       unsubChat()
       if (draftTimer.current !== null) clearTimeout(draftTimer.current)
@@ -98,6 +101,12 @@ export function Assistant() {
           <p className="mt-2 text-sm text-slate-400">
             Session-only conversation. Never asks for passwords, PINs, or recovery codes.
           </p>
+          {usbMirrorOn && (
+            <span className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-lime/40 bg-lime/10 px-2.5 py-0.5 text-[11px] font-medium text-lime">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-lime" />
+              USB Live Mirror Active (Laptop ↔ USB Phone)
+            </span>
+          )}
         </div>
         {turns.length > 0 && (
           <button
