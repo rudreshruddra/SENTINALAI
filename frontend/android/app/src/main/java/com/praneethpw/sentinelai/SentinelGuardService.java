@@ -77,7 +77,7 @@ public class SentinelGuardService extends Service {
         }
         try {
             startForeground(NOTIFICATION_ID, buildNotification());
-        } catch (SecurityException | RuntimeException e) {
+        } catch (RuntimeException e) {
             stopSelf();
             return START_NOT_STICKY;
         }
