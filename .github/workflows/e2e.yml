@@ -239,6 +239,11 @@ jobs:
             AutomationTesting/ExcelReports/master-1800-report.xlsx
             AutomationTesting/Test_Results/Master1800/master-1800-dashboard.html
             AutomationTesting/Test_Results/Master1800/master-1800-summary.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Master-1800-Tests-Excel-Report
+          path: AutomationTesting/ExcelReports/master-1800-report.xlsx
 
   deploy:
     name: Deploy

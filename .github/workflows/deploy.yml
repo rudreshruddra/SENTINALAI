@@ -45,11 +45,14 @@ jobs:
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
           npm --prefix AutomationTesting/SeleniumWeb run test:250
+          npm install --prefix AutomationTesting --no-audit --no-fund
+          node AutomationTesting/ExcelReports/jsonToExcel.js AutomationTesting/Test_Results/Web/web-250-results.json AutomationTesting/Test_Results/Web/Selenium-Web-Report.xlsx "Selenium Web E2E (250 Tests)"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: selenium-results
           path: |
+            AutomationTesting/Test_Results/Web/Selenium-Web-Report.xlsx
             AutomationTesting/Test_Results/Web/
             AutomationTesting/SeleniumWeb/screenshots/
 
@@ -88,6 +91,8 @@ jobs:
           script: |
             sed -i 's/\r$//' AutomationTesting/AppiumMobile/ci-run.sh
             bash AutomationTesting/AppiumMobile/ci-run.sh
+            npm install --prefix AutomationTesting --no-audit --no-fund
+            node AutomationTesting/ExcelReports/jsonToExcel.js AutomationTesting/Test_Results/Android/android-results.json AutomationTesting/Test_Results/Android/Appium-Android-Report.xlsx "Appium Android E2E (250 Tests)"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -120,6 +125,7 @@ jobs:
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
           npm --prefix AutomationTesting run test:api150
+          node AutomationTesting/ExcelReports/jsonToExcel.js AutomationTesting/Test_Results/API/api-results.json AutomationTesting/Test_Results/API/API-Tests-Report.xlsx "Backend API Tests (150 Tests)"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -151,6 +157,7 @@ jobs:
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
           npm --prefix AutomationTesting run test:int100
+          node AutomationTesting/ExcelReports/jsonToExcel.js AutomationTesting/Test_Results/Integration/integration-results.json AutomationTesting/Test_Results/Integration/Integration-Tests-Report.xlsx "Integration Tests (100 Tests)"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -182,6 +189,7 @@ jobs:
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
           npm --prefix AutomationTesting run test:reg100
+          node AutomationTesting/ExcelReports/jsonToExcel.js AutomationTesting/Test_Results/Regression/regression-results.json AutomationTesting/Test_Results/Regression/Regression-Tests-Report.xlsx "Regression Tests (100 Tests)"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -213,6 +221,7 @@ jobs:
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
           npm --prefix AutomationTesting run test:sec75
+          node AutomationTesting/ExcelReports/jsonToExcel.js AutomationTesting/Test_Results/Security/security-75-results.json AutomationTesting/Test_Results/Security/Security-Tests-Report.xlsx "Security & DAST Tests (75 Tests)"
           node AutomationTesting/SecurityTesting/dast/zap-baseline.js
           node AutomationTesting/SecurityTesting/dependency/audit.js
           node AutomationTesting/SecurityTesting/security-summary.js
@@ -249,6 +258,8 @@ jobs:
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
           npm --prefix AutomationTesting/SeleniumWeb run test:ui50
+          npm install --prefix AutomationTesting --no-audit --no-fund
+          node AutomationTesting/ExcelReports/jsonToExcel.js AutomationTesting/Test_Results/UI/ui-50-results.json AutomationTesting/Test_Results/UI/UI-Accessibility-Report.xlsx "UI & Accessibility Tests (50 Tests)"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -279,6 +290,7 @@ jobs:
           done
           curl -sf http://127.0.0.1:8001/health >/dev/null
           npm --prefix AutomationTesting run test:perf25
+          node AutomationTesting/ExcelReports/jsonToExcel.js AutomationTesting/Test_Results/Performance/performance-25-results.json AutomationTesting/Test_Results/Performance/Performance-Tests-Report.xlsx "Performance Tests (25 Tests)"
           BACKEND_URL=http://127.0.0.1:8001 k6 run --summary-export=backend/summary.json AutomationTesting/PerformanceTesting/load-test.js
           node AutomationTesting/PerformanceTesting/parse-results.js backend/summary.json
       - uses: actions/upload-artifact@v7
@@ -336,6 +348,11 @@ jobs:
             AutomationTesting/ExcelReports/1000-test-execution-report.xlsx
             AutomationTesting/ExcelReports/final-testing-report.xlsx
             AutomationTesting/Test_Results/Combined/
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: All-1000-Tests-Excel-Report
+          path: AutomationTesting/ExcelReports/1000-test-execution-report.xlsx
 
   project-approval-gate:
     name: Project Approval Gate (Strict Zero-Failure)
