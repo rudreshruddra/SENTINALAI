@@ -86,7 +86,12 @@ export function Updates() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-widest text-cyan">SYSTEM UPDATES</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-xs font-semibold uppercase tracking-widest text-cyan">SYSTEM UPDATES</p>
+            <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+              24/7 Cloud OTA · Signed Release Channel
+            </span>
+          </div>
           <h1 className="mt-1 text-2xl font-bold text-white">Software &amp; App Updates</h1>
           <p className="mt-1 text-sm text-slate-400">
             OS-style update center for your SentinelAI web workspace, Android mobile app, and shareable APK installer.
