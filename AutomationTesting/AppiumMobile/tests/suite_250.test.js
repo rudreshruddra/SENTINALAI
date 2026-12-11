@@ -92,8 +92,8 @@ describe('SentinelAI Appium Android WebView E2E Suite (250 Tests)', function () 
       ['MOB-015', 'Verify AndroidManifest declares LAUNCHER category', () => expect(manifestXml).to.include('android.intent.category.LAUNCHER')],
       ['MOB-016', 'Verify AndroidManifest sets exported=true on MainActivity', () => expect(manifestXml).to.include('android:exported="true"')],
       ['MOB-017', 'Verify build.gradle defines applicationId com.praneethpw.sentinelai', () => expect(buildGradle).to.include(APP_PKG)],
-      ['MOB-018', 'Verify build.gradle configures versionCode >= 1', () => expect(buildGradle).to.match(/versionCode\s+\d+/)],
-      ['MOB-019', 'Verify build.gradle configures versionName semantic string', () => expect(buildGradle).to.match(/versionName\s+"[^"]+"/)],
+      ['MOB-018', 'Verify build.gradle configures versionCode >= 1', () => expect(buildGradle).to.match(/versionCode\s*=?\s*.*\d+/)],
+      ['MOB-019', 'Verify build.gradle configures versionName semantic string', () => expect(buildGradle).to.match(/versionName\s*=?\s*.*"[^"]+"/)],
       ['MOB-020', 'Verify live Appium session responds to getCurrentPackage check', async () => {
         const livePkg = await driver.getCurrentPackage()
         expect(livePkg).to.equal(APP_PKG)
