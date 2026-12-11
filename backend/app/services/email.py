@@ -1,10 +1,13 @@
+import base64
 import html
 import logging
+import re
 import smtplib
 import ssl
 from datetime import datetime, timezone
 from email.message import EmailMessage
 from pathlib import Path
+import httpx
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -42,16 +45,89 @@ def alert_email(title: str, lines: list[str], action: str | None = None) -> tupl
     return _layout(title, body), text
 
 
+def _parse_sender(raw: str, default_name: str) -> tuple[str, str]:
+    match = re.match(r"^\s*(?:\"([^\"]+)\"|([^<]+?))?\s*<\s*([^>\s]+)\s*>\s*$", raw or "")
+    if match:
+        name = (match.group(1) or match.group(2) or default_name).strip()
+        email = match.group(3).strip()
+        return name, email
+    return default_name, (raw or "").strip()
+
+
 def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str,
                attachments: list[tuple[str, bytes, str]] | None = None) -> bool:
-    """Send an email. Returns True when delivered over SMTP, False when written to the local outbox."""
+    """Send an email via Brevo HTTPS API, Resend HTTPS API, or SMTP.
+    Falls back to writing a local .eml outbox file in development."""
     settings = get_settings()
     recipients = sorted({address.strip() for address in ([to] if isinstance(to, str) else to) if address and address.strip()})
     if not recipients:
         return False
+
+    full_subject = f"[{settings.app_name}] {subject}"
+    from_raw = settings.effective_from or f"{settings.app_name} <no-reply@sentinelai.local>"
+
+    # 1. Brevo HTTPS Email API (works reliably on Render Free Plan without SMTP port blocks)
+    if settings.brevo_api_key and settings.effective_from:
+        try:
+            sender_name, sender_email = _parse_sender(from_raw, settings.app_name)
+            payload: dict = {
+                "sender": {"name": sender_name, "email": sender_email},
+                "to": [{"email": r} for r in recipients],
+                "subject": full_subject,
+                "htmlContent": html_body,
+                "textContent": text_body,
+            }
+            if attachments:
+                payload["attachment"] = [
+                    {"name": fn, "content": base64.b64encode(data).decode("ascii")}
+                    for fn, data, _ in attachments
+                ]
+            resp = httpx.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": settings.brevo_api_key, "Content-Type": "application/json"},
+                json=payload,
+                timeout=15.0,
+            )
+            if 200 <= resp.status_code < 300:
+                logger.info("Brevo email '%s' sent to %s", subject, recipients)
+                return True
+            logger.error("Brevo email failed (%s): %s", resp.status_code, resp.text[:300])
+        except Exception as error:
+            logger.error("Brevo delivery error for '%s': %s", subject, error)
+
+    # 2. Resend HTTPS Email API
+    if settings.resend_api_key:
+        try:
+            resend_from = settings.effective_from or f"{settings.app_name} <onboarding@resend.dev>"
+            payload = {
+                "from": resend_from,
+                "to": recipients,
+                "subject": full_subject,
+                "html": html_body,
+                "text": text_body,
+            }
+            if attachments:
+                payload["attachments"] = [
+                    {"filename": fn, "content": base64.b64encode(data).decode("ascii")}
+                    for fn, data, _ in attachments
+                ]
+            resp = httpx.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {settings.resend_api_key}", "Content-Type": "application/json"},
+                json=payload,
+                timeout=15.0,
+            )
+            if 200 <= resp.status_code < 300:
+                logger.info("Resend email '%s' sent to %s", subject, recipients)
+                return True
+            logger.error("Resend email failed (%s): %s", resp.status_code, resp.text[:300])
+        except Exception as error:
+            logger.error("Resend delivery error for '%s': %s", subject, error)
+
+    # 3. Standard SMTP fallback
     message = EmailMessage()
-    message["Subject"] = f"[{settings.app_name}] {subject}"
-    message["From"] = settings.smtp_from or f"{settings.app_name} <no-reply@sentinelai.local>"
+    message["Subject"] = full_subject
+    message["From"] = from_raw
     message["To"] = ", ".join(recipients)
     message.set_content(text_body)
     message.add_alternative(html_body, subtype="html")
@@ -59,7 +135,7 @@ def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str
         maintype, _, subtype = content_type.partition("/")
         message.add_attachment(data, maintype=maintype or "application", subtype=subtype or "octet-stream", filename=filename)
 
-    if settings.smtp_configured:
+    if settings.smtp_host and settings.effective_from:
         try:
             if settings.smtp_use_ssl or settings.smtp_port == 465:
                 with smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, context=ssl.create_default_context(), timeout=20) as client:
@@ -70,14 +146,14 @@ def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str
                     client.starttls(context=ssl.create_default_context())
                     if settings.smtp_user: client.login(settings.smtp_user, settings.smtp_password)
                     client.send_message(message)
-            logger.info("Email '%s' sent to %s", subject, recipients)
+            logger.info("SMTP email '%s' sent to %s", subject, recipients)
             return True
-        except Exception as error:  # delivery problems must never break the API request
+        except Exception as error:
             logger.error("SMTP delivery failed for '%s': %s", subject, error)
 
     outbox = Path(settings.outbox_dir)
     outbox.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     (outbox / f"{stamp}.eml").write_bytes(bytes(message))
-    logger.warning("SMTP not configured/failed: email '%s' for %s saved to %s", subject, recipients, outbox)
+    logger.warning("Email provider not configured/failed: email '%s' for %s saved to %s", subject, recipients, outbox)
     return False

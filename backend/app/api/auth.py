@@ -138,7 +138,14 @@ def register(body: RegisterIn, background: BackgroundTasks, db: Session = Depend
     settings = get_settings()
     email = normalise_email(body.email, strict=True)
     enforce_password_policy(body.password)
-    if find_user(db, email):
+    existing = find_user(db, email)
+    if existing:
+        if settings.verification_required and not existing.email_verified:
+            existing.full_name = body.full_name.strip()
+            existing.password_hash = hash_password(body.password)
+            db.commit(); db.refresh(existing)
+            seed_workspace(db, existing)
+            return {"status": "verification_required", "email": email, **issue_code(db, existing, "verify", background)}
         raise HTTPException(409, "An account already exists for this email. Sign in or reset your password.")
     is_first_user = db.scalar(select(func.count(User.id))) == 0
     is_admin = email in settings.admin_email_list or (is_first_user and not settings.admin_email_list)

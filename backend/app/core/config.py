@@ -25,8 +25,11 @@ class Settings(BaseSettings):
     evidence_dir: str = str(BACKEND_DIR / "evidence")
     outbox_dir: str = str(BACKEND_DIR / "outbox")
 
-    # Email delivery (SMTP). When SMTP_HOST is empty, emails are written to the outbox folder
-    # and one-time codes are returned to the client so the app stays usable in development.
+    # Email delivery (Brevo / Resend HTTPS API or SMTP). When unset, emails write to outbox
+    # and one-time codes are returned to the client in development.
+    brevo_api_key: str = ""
+    resend_api_key: str = ""
+    mail_from: str = ""
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
@@ -38,13 +41,21 @@ class Settings(BaseSettings):
     admin_emails: str = ""                 # comma-separated; these accounts are platform admins
     allowed_email_domains: str = ""        # comma-separated allowlist, e.g. "company.com,gmail.com"; empty = any real domain
     check_email_deliverability: bool = True
-    require_email_verification: bool | None = None  # default: required only when SMTP is configured
+    require_email_verification: bool | None = None  # default: required only when email provider is configured
     max_failed_logins: int = 5
     lockout_minutes: int = 15
 
     @property
+    def effective_from(self) -> str:
+        return (self.mail_from or self.smtp_from or self.smtp_user or "").strip()
+
+    @property
     def smtp_configured(self) -> bool:
-        return bool(self.smtp_host and self.smtp_from)
+        return bool(
+            (self.brevo_api_key and self.effective_from)
+            or self.resend_api_key
+            or (self.smtp_host and self.effective_from)
+        )
 
     @property
     def verification_required(self) -> bool:

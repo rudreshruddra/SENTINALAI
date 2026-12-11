@@ -23,5 +23,13 @@ services:
         sync: false
       - key: OPENROUTER_API_KEY
         sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: ALLOWED_EMAIL_DOMAINS
+        sync: false
       - key: CORS_ORIGINS
         value: "https://rudreshruddra.github.io,https://sentinelai-backend-wlsj.onrender.com,https://sentinalai-eight.vercel.app,https://localhost,http://localhost,capacitor://localhost,http://localhost:5173,http://localhost:5174"
