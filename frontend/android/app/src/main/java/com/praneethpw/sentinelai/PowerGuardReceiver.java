@@ -1,9 +1,11 @@
 package com.praneethpw.sentinelai;
 
+import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import androidx.core.content.ContextCompat;
 
 /**
@@ -38,8 +40,11 @@ public class PowerGuardReceiver extends BroadcastReceiver {
             ed.apply();
 
             SharedPreferences bgPrefs = context.getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE);
+            boolean fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+            boolean coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
             if (bgPrefs.getBoolean(SentinelGuardService.KEY_ENABLED, false)
-                    && bgPrefs.getBoolean(SentinelGuardService.KEY_AUTO_BOOT, true)) {
+                    && bgPrefs.getBoolean(SentinelGuardService.KEY_AUTO_BOOT, true)
+                    && (fine || coarse)) {
                 try {
                     ContextCompat.startForegroundService(context, new Intent(context, SentinelGuardService.class));
                 } catch (Exception ignored) {

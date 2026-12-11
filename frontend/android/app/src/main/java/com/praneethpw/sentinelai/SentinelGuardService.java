@@ -69,7 +69,18 @@ public class SentinelGuardService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        startForeground(NOTIFICATION_ID, buildNotification());
+        boolean fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        boolean coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if (!fine && !coarse) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        try {
+            startForeground(NOTIFICATION_ID, buildNotification());
+        } catch (SecurityException | RuntimeException e) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (!isRunning) {
             isRunning = true;
             handler.removeCallbacks(heartbeatTask);

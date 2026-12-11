@@ -1,8 +1,10 @@
 package com.praneethpw.sentinelai;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.os.Bundle;
 import android.webkit.WebSettings;
 import androidx.core.content.ContextCompat;
@@ -18,7 +20,9 @@ public class MainActivity extends BridgeActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         }
         SharedPreferences bgPrefs = getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE);
-        if (bgPrefs.getBoolean(SentinelGuardService.KEY_ENABLED, false) && !SentinelGuardService.isRunning) {
+        boolean fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        boolean coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if (bgPrefs.getBoolean(SentinelGuardService.KEY_ENABLED, false) && (fine || coarse) && !SentinelGuardService.isRunning) {
             try {
                 ContextCompat.startForegroundService(this, new Intent(this, SentinelGuardService.class));
             } catch (Exception ignored) {

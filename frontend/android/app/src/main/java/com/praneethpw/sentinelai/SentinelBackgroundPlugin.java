@@ -1,8 +1,10 @@
 package com.praneethpw.sentinelai;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
@@ -36,17 +38,28 @@ public class SentinelBackgroundPlugin extends Plugin {
                 .apply();
 
         Intent svc = new Intent(ctx, SentinelGuardService.class);
-        if (enabled) {
-            ContextCompat.startForegroundService(ctx, svc);
-        } else {
-            ctx.stopService(svc);
+        boolean fine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        boolean coarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        boolean started = false;
+        if (enabled && (fine || coarse)) {
+            try {
+                ContextCompat.startForegroundService(ctx, svc);
+                started = true;
+            } catch (Exception ignored) {
+                started = false;
+            }
+        } else if (!enabled) {
+            try {
+                ctx.stopService(svc);
+            } catch (Exception ignored) {
+            }
         }
 
         JSObject ret = new JSObject();
         ret.put("enabled", enabled);
         ret.put("autoStartOnBoot", autoBoot);
         ret.put("autoGpsOnIntruder", autoGpsIntruder);
-        ret.put("running", enabled);
+        ret.put("running", started);
         call.resolve(ret);
     }
 
