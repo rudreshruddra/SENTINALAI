@@ -5,7 +5,9 @@ import { handleIncomingLiveMirror, setLiveMirrorSocket, setUsbMirrorActive } fro
 
 function resolveWsUrl() {
   const configured = import.meta.env.VITE_WS_URL?.trim()
-  if (configured) return configured
+  if (configured && !(isAndroidNativeApp() && /^wss?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(configured))) {
+    return configured
+  }
   const wsBase = API_BASE.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')
   return `${wsBase}/ws`
 }

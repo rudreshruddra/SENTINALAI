@@ -1,9 +1,27 @@
-import axios, { AxiosError } from 'axios'
+import { Capacitor } from '@capacitor/core'
+import axios, { AxiosError, type InternalAxiosRequestConfig } from 'axios'
 
 const CLOUD_API_BASE = 'https://sentinelai-backend-wlsj.onrender.com/api/v1'
 
 function resolveApiBase() {
   const configured = import.meta.env.VITE_API_URL?.trim()
+  const isNative = (() => {
+    try {
+      return Capacitor.isNativePlatform()
+    } catch {
+      return false
+    }
+  })()
+
+  // Native Android APK running on any real phone must always use the 24/7 cloud server,
+  // never a laptop-only localhost URL (unless emulator explicitly points to 10.0.2.2).
+  if (isNative) {
+    if (configured && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(configured)) {
+      return configured.replace(/\/$/, '')
+    }
+    return CLOUD_API_BASE
+  }
+
   if (configured) return configured.replace(/\/$/, '')
   if (typeof window !== 'undefined') {
     const host = window.location.hostname
@@ -18,7 +36,13 @@ function resolveApiBase() {
 export const API_BASE = resolveApiBase()
 export const API_ORIGIN = API_BASE.replace(/\/api\/v1$/, '')
 
-export const api = axios.create({ baseURL: API_BASE, timeout: 25000 })
+// 60s timeout gracefully handles 24/7 cloud cold-start wakeups on slow mobile networks
+export const api = axios.create({ baseURL: API_BASE, timeout: 60000 })
+
+// Silent non-blocking backend warmup on app startup
+if (typeof window !== 'undefined' && API_ORIGIN.startsWith('https://')) {
+  void fetch(`${API_ORIGIN}/health`, { method: 'GET' }).catch(() => {})
+}
 
 export type SessionUser = {
   id: number
@@ -58,11 +82,23 @@ api.interceptors.request.use((config) => {
   return config
 })
 
+type RetryConfig = InternalAxiosRequestConfig & { _retried?: boolean }
+
 api.interceptors.response.use(
   (response) => response,
-  (error: AxiosError) => {
+  async (error: AxiosError) => {
     const status = error.response?.status
-    const url = error.config?.url ?? ''
+    const cfg = error.config as RetryConfig | undefined
+    const url = cfg?.url ?? ''
+
+    // Auto-retry once on transient network drop / Render cold-start 502/503/504
+    const isTransient = !error.response || status === 502 || status === 503 || status === 504
+    if (cfg && !cfg._retried && isTransient && (cfg.method || 'get').toLowerCase() === 'get') {
+      cfg._retried = true
+      await new Promise((r) => setTimeout(r, 1500))
+      return api(cfg)
+    }
+
     if (status === 401 && !url.includes('/auth/')) {
       clearSession()
       if (typeof window !== 'undefined' && !['/login', '/register', '/forgot-password', '/verify-email', '/'].includes(window.location.pathname)) {
@@ -80,7 +116,7 @@ export function apiError(error: unknown, fallback = 'Something went wrong. Pleas
     if (typeof detail === 'string' && detail.trim()) return detail
     if (detail && typeof detail === 'object' && !Array.isArray(detail) && detail.message) return detail.message
     if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg
-    if (!error.response) return 'Cannot reach the SentinelAI server. Check your connection and try again.'
+    if (!error.response) return 'Cannot reach the SentinelAI cloud server right now. Check mobile data/Wi-Fi and try again.'
   }
   return error instanceof Error && error.message ? error.message : fallback
 }
