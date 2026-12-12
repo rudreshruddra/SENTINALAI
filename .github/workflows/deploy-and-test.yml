@@ -41,8 +41,3 @@ jobs:
         with:
           name: web-e2e-reports
           path: Test_Results/
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: frontend/dist
-      - uses: actions/deploy-pages@v5
-        continue-on-error: true
