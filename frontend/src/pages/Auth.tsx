@@ -190,8 +190,8 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
         </h1>
         <p className="mt-2 text-sm leading-6 text-slate-400">
           {mode === 'login' && 'Sign in with your official email and password. Admin and user workspaces route automatically.'}
-          {mode === 'register' && 'Disposable emails are blocked. Use your real official email for security alerts and password recovery.'}
-          {mode === 'verify' && `Enter the 6-digit code sent to ${email}.`}
+          {mode === 'register' && 'Disposable emails are blocked. Enter your real official email & strong password — we will send a 6-digit OTP to verify your account.'}
+          {mode === 'verify' && `Enter the 6-digit OTP code sent to ${email} (check Inbox or Spam).`}
           {mode === 'forgot' &&
             (resetSent
               ? `Enter the 6-digit code sent to ${email} and choose a new password.`

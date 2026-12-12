@@ -8,6 +8,11 @@ import { formatLocalDateTime } from '../lib/time'
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
   {
     tag: 'NEW',
+    title: 'Official Email + Real 6-Digit Email OTP Account Verification',
+    detail: 'Creating a new account requires a valid official email, a strong password, and real 6-digit OTP verification delivered directly to your email inbox before signing in.',
+  },
+  {
+    tag: 'NEW',
     title: 'Unknown Persons Folders (Unknown User 1..N) + Face Memory & Day Search',
     detail: 'Every distinct unknown face automatically gets its own folder (Unknown User 1, 2, …). If the same person returns minutes or days later — even after someone else appeared in between — their photos and non-owner screen videos are saved in that exact same folder, grouped day-wise with separate Photos & Videos tabs and a Date/Time Search Bar.',
   },
