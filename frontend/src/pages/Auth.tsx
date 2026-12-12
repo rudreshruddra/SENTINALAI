@@ -5,7 +5,8 @@ import { useEffect, useState } from 'react'
 import type React from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Logo } from '../components/Logo'
-import { api, apiError, saveSession, type SessionUser } from '../lib/api'
+import { api, apiError, getToken, saveSession, type SessionUser } from '../lib/api'
+import { stopNativeBackgroundService } from '../lib/backgroundShield'
 
 type AuthMode = 'login' | 'register' | 'verify' | 'forgot'
 type AuthConfig = {
@@ -45,6 +46,9 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
     setInfo('')
     setDevCode('')
     setResetSent(false)
+    if (!getToken()) {
+      void stopNativeBackgroundService()
+    }
   }, [initialMode])
 
   const config = useQuery({

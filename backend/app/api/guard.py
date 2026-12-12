@@ -1111,6 +1111,14 @@ class DeviceMonitorActivityIn(BaseModel):
     longitude: str = Field(default="", max_length=32)
 
 
+def _owner_setup_complete(db: Session, user: User) -> bool:
+    guard = guard_for(db, user)
+    if not guard.pin_hash or not guard.enabled:
+        return False
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    return bool(profile and profile.face_signature)
+
+
 @router.post("/device-monitor/activity")
 async def record_device_monitor_activity(
     body: DeviceMonitorActivityIn,
@@ -1118,6 +1126,8 @@ async def record_device_monitor_activity(
     db: Session = Depends(get_db),
 ):
     """Logs foreground app usage detected by Android 24/7 UsageStatsManager Live Device Monitor."""
+    if not _owner_setup_complete(db, user):
+        return {"ok": True, "setup_complete": False, "sensitive": False}
     sensitive_keywords = ("whatsapp", "instagram", "gallery", "photos", "settings", "bank", "pay", "mail", "messages", "contacts", "files", "chrome")
     lower_pkg = f"{body.app_name} {body.package_name}".lower()
     is_sensitive = any(k in lower_pkg for k in sensitive_keywords)
@@ -1152,6 +1162,8 @@ async def record_device_monitor_snapshot(
 ):
     """Receives a live background front-camera face capture, compares against Owner + Active Grants,
     and saves non-owner faces into Unknown User 1..N folders + Evidence & Threats."""
+    if not _owner_setup_complete(db, user):
+        return {"ok": True, "setup_complete": False, "is_owner": False, "is_non_owner": False, "saved_threat": False}
     content = await file.read()
     if not content or len(content) > MAX_EVIDENCE_BYTES:
         raise HTTPException(400, "Invalid snapshot image")
@@ -1225,6 +1237,8 @@ async def record_device_monitor_video(
 ):
     """Receives a background screen-recording or camera video captured while a non-owner was using the phone,
     and stores it inside that Unknown User's folder under Videos."""
+    if not _owner_setup_complete(db, user):
+        return {"ok": True, "setup_complete": False}
     content = await file.read()
     if not content or len(content) > MAX_EVIDENCE_BYTES:
         raise HTTPException(400, "Invalid video file")

@@ -53,6 +53,27 @@ export type PersistentShieldPrefs = {
 }
 
 const PREFS_KEY = 'sentinel_persistent_owner_prefs'
+const OWNER_READY_KEY = 'sentinel_owner_setup_ready'
+
+export function setOwnerSetupReadyFlag(ready: boolean) {
+  try {
+    if (ready) {
+      localStorage.setItem(OWNER_READY_KEY, '1')
+    } else {
+      localStorage.removeItem(OWNER_READY_KEY)
+    }
+  } catch {
+    // ignore storage error
+  }
+}
+
+export function isOwnerSetupReady(): boolean {
+  try {
+    return localStorage.getItem(OWNER_READY_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 
 const DEFAULT_PREFS: PersistentShieldPrefs = {
   alwaysOnEnabled: true,
@@ -111,9 +132,17 @@ export async function saveAndApplyShieldPrefs(next: Partial<PersistentShieldPref
   return merged
 }
 
-export async function syncNativeBackgroundService(prefs?: PersistentShieldPrefs) {
+export async function syncNativeBackgroundService(prefs?: PersistentShieldPrefs, ownerReady?: boolean) {
   const active = prefs || loadPersistentShieldPrefs()
+  const token = getToken() || ''
+  const ready = ownerReady !== undefined ? ownerReady : isOwnerSetupReady()
+  if (ownerReady !== undefined) {
+    setOwnerSetupReadyFlag(ownerReady)
+  }
   if (!isAndroidNativeApp()) return null
+  if (!ready || !token) {
+    return stopNativeBackgroundService()
+  }
   try {
     return await NativeBg.configureAndStart({
       enabled: active.alwaysOnEnabled,
@@ -122,7 +151,25 @@ export async function syncNativeBackgroundService(prefs?: PersistentShieldPrefs)
       liveAppMonitor: active.liveAppMonitor,
       screenRecordEnabled: active.screenRecordEnabled,
       apiBase: API_BASE,
-      token: getToken() || '',
+      token,
+    })
+  } catch {
+    return null
+  }
+}
+
+export async function stopNativeBackgroundService() {
+  setOwnerSetupReadyFlag(false)
+  if (!isAndroidNativeApp()) return null
+  try {
+    return await NativeBg.configureAndStart({
+      enabled: false,
+      autoStartOnBoot: false,
+      autoGpsOnIntruder: false,
+      liveAppMonitor: false,
+      screenRecordEnabled: false,
+      apiBase: API_BASE,
+      token: '',
     })
   } catch {
     return null

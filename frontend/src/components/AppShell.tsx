@@ -23,7 +23,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { useRealtime } from '../hooks/useRealtime'
 import { notifyDevice, startAlarm } from '../lib/alarm'
 import { api, clearSession, getStoredUser } from '../lib/api'
-import { isAndroidNativeApp, loadPersistentShieldPrefs, syncNativeBackgroundService } from '../lib/backgroundShield'
+import { isAndroidNativeApp, loadPersistentShieldPrefs, stopNativeBackgroundService, syncNativeBackgroundService } from '../lib/backgroundShield'
 import { GuardLockOverlay } from './GuardLockOverlay'
 import { Logo } from './Logo'
 import { QuickHandoffModal, type HandoffSession } from './QuickHandoffModal'
@@ -133,11 +133,16 @@ export function AppShell() {
       apkInfo.data.version_ts > installedBuildTs + 180,
   )
 
+  const ownerSetupReady = Boolean(guard.data?.configured && guard.data?.enabled && guard.data?.owner_face_path)
+
   useEffect(() => {
-    if (me.data) {
-      void syncNativeBackgroundService()
+    if (!me.data || !guard.data) return
+    if (ownerSetupReady) {
+      void syncNativeBackgroundService(undefined, true)
+    } else {
+      void stopNativeBackgroundService()
     }
-  }, [me.data])
+  }, [me.data, guard.data, ownerSetupReady])
 
   useEffect(() => {
     if (guard.data?.enabled && guard.data.lock_on_open && !sessionStorage.getItem('sentinel_guard_unlocked')) {
@@ -346,10 +351,10 @@ export function AppShell() {
     }
   }, [client, guestSession, handoffSession, locked])
 
-  // Continuous 1-minute live face check while SentinelAI app is open & unlocked (catches non-owners even inside the app)
+  // Continuous 1-minute live face check while SentinelAI app is open, unlocked, AND Owner setup is complete
   useEffect(() => {
     const prefs = loadPersistentShieldPrefs()
-    if (!prefs.liveAppMonitor || locked || !guard.data?.configured || !guard.data?.owner_face_path) return
+    if (!prefs.liveAppMonitor || locked || !ownerSetupReady) return
     let stopped = false
     const checkFaceInsideApp = async () => {
       if (stopped || document.visibilityState !== 'visible' || locked) return
@@ -400,7 +405,7 @@ export function AppShell() {
       stopped = true
       window.clearInterval(timer)
     }
-  }, [client, guard.data?.configured, guard.data?.owner_face_path, locked])
+  }, [client, ownerSetupReady, locked])
 
   const onRealtime = useCallback(
     (payload: { type: string; title?: string; description?: string; severity?: string; path?: string }) => {
@@ -472,6 +477,7 @@ export function AppShell() {
     .toUpperCase()
 
   const signOut = () => {
+    void stopNativeBackgroundService()
     clearSession()
     client.clear()
     navigate('/login', { replace: true })
