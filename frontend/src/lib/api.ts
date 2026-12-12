@@ -36,12 +36,22 @@ function resolveApiBase() {
 export const API_BASE = resolveApiBase()
 export const API_ORIGIN = API_BASE.replace(/\/api\/v1$/, '')
 
-// 60s timeout gracefully handles 24/7 cloud cold-start wakeups on slow mobile networks
-export const api = axios.create({ baseURL: API_BASE, timeout: 60000 })
+// 75s timeout gracefully handles 24/7 cloud cold-start wakeups on slow mobile networks
+export const api = axios.create({ baseURL: API_BASE, timeout: 75000 })
 
-// Silent non-blocking backend warmup on app startup
+const wakeCloudBackend = () => {
+  if (typeof window !== 'undefined' && API_ORIGIN.startsWith('https://')) {
+    void fetch(`${API_ORIGIN}/health`, { method: 'GET', cache: 'no-store' }).catch(() => {})
+  }
+}
+
+// Silent non-blocking backend warmup on app startup, app resume, and network reconnect
 if (typeof window !== 'undefined' && API_ORIGIN.startsWith('https://')) {
-  void fetch(`${API_ORIGIN}/health`, { method: 'GET' }).catch(() => {})
+  wakeCloudBackend()
+  window.addEventListener('online', wakeCloudBackend)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') wakeCloudBackend()
+  })
 }
 
 export type SessionUser = {
@@ -96,7 +106,18 @@ api.interceptors.request.use((config) => {
   return config
 })
 
-type RetryConfig = InternalAxiosRequestConfig & { _retried?: boolean }
+type RetryConfig = InternalAxiosRequestConfig & { _retryCount?: number }
+
+const SAFE_RETRY_POST_PATHS = [
+  '/auth/login',
+  '/auth/google',
+  '/auth/biometric/login',
+  '/auth/biometric/verify-action',
+  '/auth/phone/login/',
+  '/auth/try-email-otp/',
+  '/guard/unlock',
+  '/guard/liveness-check',
+]
 
 api.interceptors.response.use(
   (response) => response,
@@ -104,12 +125,21 @@ api.interceptors.response.use(
     const status = error.response?.status
     const cfg = error.config as RetryConfig | undefined
     const url = cfg?.url ?? ''
+    const method = (cfg?.method || 'get').toLowerCase()
 
-    // Auto-retry once on transient network drop / Render cold-start 502/503/504
+    // Auto-retry up to 3 times on transient Android Doze socket drop or Render free-tier cold-start wake (502/503/504)
     const isTransient = !error.response || status === 502 || status === 503 || status === 504
-    if (cfg && !cfg._retried && isTransient && (cfg.method || 'get').toLowerCase() === 'get') {
-      cfg._retried = true
-      await new Promise((r) => setTimeout(r, 1500))
+    const canRetryMethod =
+      method === 'get' ||
+      method === 'put' ||
+      (method === 'post' && SAFE_RETRY_POST_PATHS.some((p) => url.includes(p)))
+    const count = cfg?._retryCount ?? 0
+
+    if (cfg && isTransient && canRetryMethod && count < 3) {
+      cfg._retryCount = count + 1
+      wakeCloudBackend()
+      const delayMs = count === 0 ? 2000 : count === 1 ? 5000 : 8000
+      await new Promise((r) => setTimeout(r, delayMs))
       return api(cfg)
     }
 
@@ -130,7 +160,9 @@ export function apiError(error: unknown, fallback = 'Something went wrong. Pleas
     if (typeof detail === 'string' && detail.trim()) return detail
     if (detail && typeof detail === 'object' && !Array.isArray(detail) && detail.message) return detail.message
     if (Array.isArray(detail) && detail[0]?.msg) return detail[0].msg
-    if (!error.response) return 'Cannot reach the SentinelAI cloud server right now. Check mobile data/Wi-Fi and try again.'
+    if (!error.response || error.response.status === 502 || error.response.status === 503 || error.response.status === 504) {
+      return 'Cloud server was waking up from sleep or mobile connection reset. Wait 5 seconds and try again.'
+    }
   }
   return error instanceof Error && error.message ? error.message : fallback
 }
