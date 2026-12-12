@@ -35,6 +35,8 @@ def get_db():
 _TABLE_MIGRATIONS = {
     "users": {
         "email_verified": ("BOOLEAN DEFAULT FALSE", "BOOLEAN DEFAULT 0"),
+        "verified_phone": ("VARCHAR(40) DEFAULT ''", "VARCHAR(40) DEFAULT ''"),
+        "phone_verified": ("BOOLEAN DEFAULT FALSE", "BOOLEAN DEFAULT 0"),
         "is_active": ("BOOLEAN DEFAULT TRUE", "BOOLEAN DEFAULT 1"),
         "failed_logins": ("INTEGER DEFAULT 0", "INTEGER DEFAULT 0"),
         "locked_until": ("TIMESTAMP WITH TIME ZONE", "DATETIME"),

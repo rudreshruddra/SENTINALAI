@@ -27,6 +27,7 @@ import { isAndroidNativeApp, loadPersistentShieldPrefs, stopNativeBackgroundServ
 import { GuardLockOverlay } from './GuardLockOverlay'
 import { Logo } from './Logo'
 import { QuickHandoffModal, type HandoffSession } from './QuickHandoffModal'
+import { SecurityVerificationGate } from './SecurityVerificationGate'
 
 type Me = {
   id: number
@@ -34,6 +35,9 @@ type Me = {
   full_name: string
   is_admin: boolean
   email_verified: boolean
+  phone_verified?: boolean
+  verified_phone?: string
+  phone?: string
   avatar_path: string
 }
 
@@ -125,6 +129,11 @@ export function AppShell() {
     queryFn: async () => (await api.get<{ available: boolean; version_ts: number; size_bytes: number; download_url: string }>('/public/apk-info')).data,
     refetchInterval: 60000,
   })
+  const authCfg = useQuery({
+    queryKey: ['auth-config'],
+    queryFn: async () => (await api.get<{ verification_required: boolean }>('/auth/config')).data,
+    staleTime: 300_000,
+  })
   const installedBuildTs = typeof __APP_BUILD_TS__ === 'number' ? __APP_BUILD_TS__ : 0
   const hasNewApk = Boolean(
     isAndroidNativeApp() &&
@@ -133,7 +142,18 @@ export function AppShell() {
       apkInfo.data.version_ts > installedBuildTs + 180,
   )
 
-  const ownerSetupReady = Boolean(guard.data?.configured && guard.data?.enabled && guard.data?.owner_face_path)
+  const needsSecurityVerification = Boolean(
+    me.data &&
+      authCfg.data?.verification_required &&
+      (!me.data.email_verified || !me.data.phone_verified),
+  )
+
+  const ownerSetupReady = Boolean(
+    !needsSecurityVerification &&
+      guard.data?.configured &&
+      guard.data?.enabled &&
+      guard.data?.owner_face_path,
+  )
 
   useEffect(() => {
     if (!me.data || !guard.data) return
@@ -481,6 +501,18 @@ export function AppShell() {
     clearSession()
     client.clear()
     navigate('/login', { replace: true })
+  }
+
+  if (needsSecurityVerification && me.data) {
+    return (
+      <SecurityVerificationGate
+        email={me.data.email}
+        emailVerified={Boolean(me.data.email_verified)}
+        phoneVerified={Boolean(me.data.phone_verified)}
+        initialPhone={me.data.verified_phone || me.data.phone || ''}
+        onSignOut={signOut}
+      />
+    )
   }
 
   return (

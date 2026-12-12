@@ -37,8 +37,11 @@ def profile_for(db: Session, user: User) -> UserProfile:
 @router.get("/me")
 def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = profile_for(db, user)
-    return {"id": user.id, "email": user.email, "full_name": user.full_name, "is_admin": bool(user.is_admin), "email_verified": bool(user.email_verified),
-            "created_at": user.created_at, "last_login_at": user.last_login_at, "phone": profile.phone, "location_label": profile.location_label,
+    phone_val = user.verified_phone or profile.phone or ""
+    return {"id": user.id, "email": user.email, "full_name": user.full_name, "is_admin": bool(user.is_admin),
+            "email_verified": bool(user.email_verified), "phone_verified": bool(user.phone_verified),
+            "verified_phone": user.verified_phone or "", "created_at": user.created_at,
+            "last_login_at": user.last_login_at, "phone": phone_val, "location_label": profile.location_label,
             "avatar_path": profile.avatar_path, "emergency_mode": profile.emergency_mode}
 @router.put("/me")
 def update_me(body: ProfileIn, user: User = Depends(current_user), db: Session = Depends(get_db)):

@@ -8,6 +8,11 @@ import { formatLocalDateTime } from '../lib/time'
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
   {
     tag: 'NEW',
+    title: 'Post-Login Email & Phone Number Verification Gate (All Accounts)',
+    detail: 'Even already-existing accounts are now asked right after logging in to verify and link both their Official Email (6-digit OTP) and Phone Number (Firebase SMS OTP or Email-Linked OTP) before entering the workspace, and live camera detection starts strictly after Owner setup is completed.',
+  },
+  {
+    tag: 'NEW',
     title: 'Official Email + Real 6-Digit Email OTP Account Verification',
     detail: 'Creating a new account requires a valid official email, a strong password, and real 6-digit OTP verification delivered directly to your email inbox before signing in.',
   },

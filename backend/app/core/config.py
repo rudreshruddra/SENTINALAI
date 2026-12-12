@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     smtp_from: str = ""
     smtp_use_ssl: bool = False
 
+    # Optional Firebase Phone Auth (Option 2: real SMS OTP when configured; Option 3 Email-Linked OTP always active)
+    firebase_api_key: str = ""
+    firebase_auth_domain: str = ""
+    firebase_project_id: str = ""
+    firebase_app_id: str = ""
+
     # Account policy
     admin_emails: str = ""                 # comma-separated; these accounts are platform admins
     allowed_email_domains: str = ""        # comma-separated allowlist, e.g. "company.com,gmail.com"; empty = any real domain

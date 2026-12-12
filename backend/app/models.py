@@ -14,6 +14,8 @@ class User(Base):
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    verified_phone: Mapped[str] = mapped_column(String(40), default="")
+    phone_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)

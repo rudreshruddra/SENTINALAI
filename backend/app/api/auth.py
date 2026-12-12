@@ -1,5 +1,7 @@
 import logging
+import re
 from datetime import datetime, timedelta, timezone
+import httpx
 from email_validator import EmailNotValidError, validate_email
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -79,7 +81,28 @@ def find_user(db: Session, email: str) -> User | None:
 
 def user_payload(user: User) -> dict:
     return {"id": user.id, "email": user.email, "full_name": user.full_name, "is_admin": bool(user.is_admin),
-            "email_verified": bool(user.email_verified)}
+            "email_verified": bool(user.email_verified), "phone_verified": bool(user.phone_verified),
+            "verified_phone": user.verified_phone or ""}
+
+def normalise_phone(raw: str) -> str:
+    cleaned = re.sub(r"[\s\-().]", "", (raw or "").strip())
+    if cleaned.startswith("00"):
+        cleaned = "+" + cleaned[2:]
+    if cleaned.startswith("+"):
+        digits = cleaned[1:]
+        if not digits.isdigit() or not (10 <= len(digits) <= 15):
+            raise HTTPException(422, "Enter a valid phone number with country code (e.g. +919876543210).")
+        return f"+{digits}"
+    if not cleaned.isdigit() or not (10 <= len(cleaned) <= 15):
+        raise HTTPException(422, "Enter a valid 10 to 15 digit mobile number.")
+    return f"+91{cleaned}" if len(cleaned) == 10 else f"+{cleaned}"
+
+def _ensure_phone_available(db: Session, norm_phone: str, current_user_id: int) -> None:
+    holder = db.scalar(
+        select(User).where(User.phone_verified == True, User.verified_phone == norm_phone, User.id != current_user_id)  # noqa: E712
+    )
+    if holder:
+        raise HTTPException(409, "This phone number is already verified and linked to another SentinelAI email account.")
 
 def token_response(user: User) -> dict:
     return {"access_token": create_token(user), "token_type": "bearer", "user": user_payload(user)}
@@ -96,6 +119,9 @@ def issue_code(db: Session, user: User, purpose: str, background: BackgroundTask
     if purpose == "verify":
         html_body, text_body = code_email("Verify your email", f"Hi {user.full_name}, use this code to verify your SentinelAI account.", code, CODE_MINUTES)
         subject = "Your verification code"
+    elif purpose == "phone":
+        html_body, text_body = code_email("Link & verify your phone number", f"Hi {user.full_name}, enter this code in SentinelAI to verify and link your phone number with your verified email.", code, CODE_MINUTES)
+        subject = "Your phone link verification code"
     else:
         html_body, text_body = code_email("Reset your password", f"Hi {user.full_name}, we received a request to reset your SentinelAI password. Enter this code in the app to choose a new password.", code, CODE_MINUTES)
         subject = "Your password reset code"
@@ -129,9 +155,21 @@ def seed_workspace(db: Session, user: User):
 @router.get("/config")
 def auth_config():
     settings = get_settings()
-    return {"verification_required": settings.verification_required, "email_delivery": "smtp" if settings.smtp_configured else "outbox",
-            "allowed_domains": sorted(settings.allowed_domain_list),
-            "password_policy": "At least 8 characters with uppercase, lowercase, a number and a symbol."}
+    firebase_ready = bool(settings.firebase_api_key and settings.firebase_auth_domain and settings.firebase_project_id and settings.firebase_app_id)
+    return {
+        "verification_required": settings.verification_required,
+        "phone_verification_required": settings.verification_required,
+        "email_delivery": "smtp" if settings.smtp_configured else "outbox",
+        "firebase_phone_enabled": firebase_ready,
+        "firebase": {
+            "apiKey": settings.firebase_api_key,
+            "authDomain": settings.firebase_auth_domain,
+            "projectId": settings.firebase_project_id,
+            "appId": settings.firebase_app_id,
+        } if firebase_ready else None,
+        "allowed_domains": sorted(settings.allowed_domain_list),
+        "password_policy": "At least 8 characters with uppercase, lowercase, a number and a symbol.",
+    }
 
 @router.post("/register")
 def register(body: RegisterIn, background: BackgroundTasks, db: Session = Depends(get_db)):
@@ -265,3 +303,94 @@ def change_password(body: ChangePasswordIn, background: BackgroundTasks, user: U
 def logout_all(user: User = Depends(current_user), db: Session = Depends(get_db)):
     user.token_version = (user.token_version or 0) + 1; db.commit()
     return {"ok": True}
+
+
+class PhoneSendIn(BaseModel):
+    phone: str = Field(min_length=7, max_length=32)
+
+
+class PhoneConfirmIn(BaseModel):
+    phone: str = Field(min_length=7, max_length=32)
+    code: str = Field(min_length=6, max_length=6)
+
+
+class FirebasePhoneIn(BaseModel):
+    id_token: str = Field(min_length=20, max_length=8192)
+
+
+@router.post("/me/send-email-otp")
+def send_current_user_email_otp(background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.email_verified:
+        return {"ok": True, "already_verified": True}
+    return {"ok": True, **issue_code(db, user, "verify", background)}
+
+
+@router.post("/me/confirm-email-otp")
+def confirm_current_user_email_otp(body: VerifyIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if not user.email_verified:
+        consume_code(db, user, "verify", body.code)
+        user.email_verified = True
+        db.commit(); db.refresh(user)
+    return {"ok": True, "user": user_payload(user)}
+
+
+@router.post("/phone/send-otp")
+def send_phone_link_otp(body: PhoneSendIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    norm = normalise_phone(body.phone)
+    _ensure_phone_available(db, norm, user.id)
+    return {"ok": True, "phone": norm, **issue_code(db, user, "phone", background)}
+
+
+@router.post("/phone/confirm-otp")
+def confirm_phone_link_otp(body: PhoneConfirmIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    norm = normalise_phone(body.phone)
+    _ensure_phone_available(db, norm, user.id)
+    consume_code(db, user, "phone", body.code)
+    user.verified_phone = norm
+    user.phone_verified = True
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if not profile:
+        profile = UserProfile(user_id=user.id); db.add(profile)
+    profile.phone = norm
+    db.commit(); db.refresh(user)
+    html_body, text_body = alert_email(
+        "Phone number verified & linked",
+        [f"Hi {user.full_name}, phone number {norm} has been verified and linked to your SentinelAI email ({user.email})."],
+    )
+    background.add_task(send_email, user.email, "Phone number verified", html_body, text_body)
+    return {"ok": True, "user": user_payload(user)}
+
+
+@router.post("/phone/verify-firebase")
+def verify_phone_with_firebase(body: FirebasePhoneIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    settings = get_settings()
+    if not settings.firebase_api_key:
+        raise HTTPException(400, "Firebase Phone SMS is not configured on the server.")
+    try:
+        resp = httpx.post(
+            f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={settings.firebase_api_key}",
+            json={"idToken": body.id_token},
+            timeout=15.0,
+        )
+        data = resp.json()
+        users_list = data.get("users") or []
+        phone_number = users_list[0].get("phoneNumber") if users_list else ""
+    except Exception:
+        phone_number = ""
+    if not phone_number:
+        raise HTTPException(400, "Could not verify Firebase SMS phone token. Retry SMS verification.")
+    norm = normalise_phone(phone_number)
+    _ensure_phone_available(db, norm, user.id)
+    user.verified_phone = norm
+    user.phone_verified = True
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if not profile:
+        profile = UserProfile(user_id=user.id); db.add(profile)
+    profile.phone = norm
+    db.commit(); db.refresh(user)
+    html_body, text_body = alert_email(
+        "Phone number SMS verified",
+        [f"Hi {user.full_name}, phone number {norm} was verified via SMS OTP and linked to your SentinelAI email ({user.email})."],
+    )
+    background.add_task(send_email, user.email, "Phone number SMS verified", html_body, text_body)
+    return {"ok": True, "user": user_payload(user)}
