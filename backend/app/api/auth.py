@@ -36,6 +36,8 @@ class RegisterIn(BaseModel):
 class LoginIn(BaseModel):
     email: str = Field(min_length=3, max_length=255)
     password: str = Field(min_length=1, max_length=128)
+    device_id: str = Field(default="", max_length=128)
+    device_label: str = Field(default="", max_length=120)
 
 class EmailIn(BaseModel):
     email: str = Field(min_length=3, max_length=255)
@@ -236,6 +238,7 @@ def login(body: LoginIn, request: Request, background: BackgroundTasks, db: Sess
         user.password_hash = hash_password(body.password)
     user.failed_logins = 0; user.locked_until = None; user.last_login_at = now()
     db.commit(); db.refresh(user)
+    _record_trusted_device_login(db, user, body.device_id, body.device_label, "Email & Password", background)
     return token_response(user)
 
 def pwd_needs_update(hashed: str) -> bool:
@@ -431,6 +434,26 @@ class BiometricLoginIn(BaseModel):
     credential_id: str = Field(default="", max_length=255)
 
 
+def _trusted_list(raw: str) -> list[str]:
+    return [x.strip() for x in (raw or "").split(",") if x.strip()]
+
+
+def require_trusted_device_for_profile_edit(db: Session, user: User, device_id: str | None) -> None:
+    if not device_id:
+        return
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if not profile or not (profile.trusted_device_id or "").strip():
+        return
+    if device_id.strip() not in _trusted_list(profile.trusted_device_id):
+        raise HTTPException(
+            403,
+            detail={
+                "code": "new_device_otp_required",
+                "message": "New untrusted device detected — confirm the 6-digit Email OTP to edit your Owner profile or face.",
+            },
+        )
+
+
 def _record_trusted_device_login(db: Session, user: User, device_id: str, device_label: str, method: str, background: BackgroundTasks) -> None:
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
     if not profile:
@@ -438,10 +461,11 @@ def _record_trusted_device_login(db: Session, user: User, device_id: str, device
         db.add(profile)
         db.commit()
         db.refresh(profile)
-    if device_id and not profile.trusted_device_id:
+    trusted = _trusted_list(profile.trusted_device_id)
+    if device_id and not trusted:
         profile.trusted_device_id = device_id[:128]
         db.commit()
-    elif device_id and profile.trusted_device_id and profile.trusted_device_id != device_id:
+    elif device_id and device_id not in trusted:
         html_body, text_body = alert_email(
             "New device signed into SentinelAI",
             [
@@ -698,3 +722,33 @@ def biometric_revoke(device_id: str | None = None, user: User = Depends(current_
             guard.biometric_lock_enabled = False
     db.commit()
     return {"ok": True, "removed": removed}
+
+
+class TrustDeviceOtpIn(BaseModel):
+    device_id: str = Field(min_length=6, max_length=128)
+    code: str = Field(min_length=6, max_length=6)
+
+
+@router.post("/trust-device/send-otp")
+def send_trust_device_otp(background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    return {"ok": True, "email": user.email, **issue_code(db, user, "verify", background)}
+
+
+@router.post("/trust-device/confirm-otp")
+def confirm_trust_device_otp(body: TrustDeviceOtpIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    consume_code(db, user, "verify", body.code)
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if not profile:
+        profile = UserProfile(user_id=user.id)
+        db.add(profile)
+    trusted = _trusted_list(profile.trusted_device_id)
+    did = body.device_id.strip()
+    if did not in trusted:
+        trusted = (trusted + [did])[-3:]
+        joined = ",".join(trusted)
+        while len(joined) > 128 and len(trusted) > 1:
+            trusted = trusted[1:]
+            joined = ",".join(trusted)
+        profile.trusted_device_id = joined[:128]
+    db.commit()
+    return {"ok": True, "trusted": True}

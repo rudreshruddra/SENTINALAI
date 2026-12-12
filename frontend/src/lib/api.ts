@@ -76,9 +76,23 @@ export function clearSession() {
   sessionStorage.removeItem('sentinel_guard_unlocked')
 }
 
+export function getClientDeviceId(): string {
+  if (typeof window === 'undefined') return ''
+  let id = localStorage.getItem('sentinel_hw_device_id') || ''
+  if (!id) {
+    id = typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+    localStorage.setItem('sentinel_hw_device_id', id)
+  }
+  return id
+}
+
 api.interceptors.request.use((config) => {
   const token = getToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
+  const deviceId = getClientDeviceId()
+  if (deviceId) config.headers['X-Device-Id'] = deviceId
   return config
 })
 

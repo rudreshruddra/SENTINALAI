@@ -269,7 +269,7 @@ export function GuardLockOverlay({
     void client.invalidateQueries({ queryKey: ['alerts'] })
   }, [acquireStream, client])
 
-  const captureUnlockFace = useCallback(async (logId: number): Promise<{ ok: boolean; mismatch?: boolean; unreadable?: boolean; reason?: string }> => {
+  const captureUnlockFace = useCallback(async (logId: number): Promise<{ ok: boolean; mismatch?: boolean; spoof?: boolean; unreadable?: boolean; reason?: string }> => {
     try {
       const acquired = await acquireStream()
       if (!acquired) return { ok: false, unreadable: true, reason: 'Front camera is unavailable or permission was denied.' }
@@ -281,15 +281,43 @@ export function GuardLockOverlay({
         if (acquired.temporary) acquired.stream.getTracks().forEach((t) => t.stop())
         return { ok: false, unreadable: true, reason: 'Camera feed is not ready to read a face.' }
       }
-      const canvas = document.createElement('canvas')
-      canvas.width = video.videoWidth
-      canvas.height = video.videoHeight
-      canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
-      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85))
+      const grab = () => {
+        const canvas = document.createElement('canvas')
+        canvas.width = video.videoWidth
+        canvas.height = video.videoHeight
+        canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+        return new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85))
+      }
+      const blob = await grab()
+      await new Promise((r) => setTimeout(r, 380))
+      const liveBlob = await grab()
       if (acquired.temporary) {
         acquired.stream.getTracks().forEach((t) => t.stop())
       }
       if (blob && blob.size > 0) {
+        if (liveBlob && liveBlob.size > 0) {
+          const liveForm = new FormData()
+          liveForm.append('frame_a', new File([blob], 'unlock-a.jpg', { type: 'image/jpeg' }))
+          liveForm.append('frame_b', new File([liveBlob], 'unlock-b.jpg', { type: 'image/jpeg' }))
+          const liveRes = await api.post<{ live: boolean; message?: string }>('/guard/liveness-check', liveForm).catch(() => null)
+          if (liveRes && liveRes.data && liveRes.data.live === false) {
+            const locSpoof = await readQuickLocation()
+            await api.post('/guard/incidents/note', {
+              attempts: 1,
+              device_label: navigator.platform || 'Device',
+              reason: `Photo spoof attempt blocked: ${liveRes.data.message || 'static image held to camera'}`,
+              alarm: true,
+              latitude: locSpoof.lat,
+              longitude: locSpoof.lon,
+            }).catch(() => {})
+            return {
+              ok: false,
+              mismatch: true,
+              spoof: true,
+              reason: liveRes.data.message || 'Static printed photo or screen spoof detected during unlock.',
+            }
+          }
+        }
         const loc = await readQuickLocation()
         const form = new FormData()
         form.append('file', new File([blob], 'unlock-face.jpg', { type: 'image/jpeg' }))
@@ -367,17 +395,19 @@ export function GuardLockOverlay({
         }
         if (data.log_id) {
           const check = await captureUnlockFace(data.log_id)
-          if (data.result === 'granted' && (!check.ok || check.unreadable || check.mismatch)) {
+          if (check.spoof || (data.result === 'granted' && (!check.ok || check.unreadable || check.mismatch))) {
             startAlarm()
             setAlarmOn(true)
             setError(
-              check.unreadable
-                ? `DEVICE LOCKED: Face was not read properly (${check.reason || 'camera covered or unclear'}). Mobile locked immediately & alarm active.`
-                : `SECURITY ERROR: ${check.reason || 'Live face does not match the authorised person!'} Device locked & buzz alarm active.`,
+              check.spoof
+                ? `ANTI-SPOOF LOCKED: ${check.reason || 'Printed photo / flat screen detected!'}`
+                : check.unreadable
+                  ? `DEVICE LOCKED: Face was not read properly (${check.reason || 'camera covered or unclear'}). Mobile locked immediately & alarm active.`
+                  : `SECURITY ERROR: ${check.reason || 'Live face does not match the authorised person!'} Device locked & buzz alarm active.`,
             )
             void notifyDevice(
-              'SentinelAI Guest Face Lock',
-              check.reason || 'Guest face could not be read properly — mobile locked immediately.',
+              check.spoof ? 'SentinelAI Spoof Alert' : 'SentinelAI Guest Face Lock',
+              check.reason || 'Live face verification failed — mobile locked immediately.',
             )
             setBusy(false)
             return
@@ -428,7 +458,7 @@ export function GuardLockOverlay({
   }
 
   return (
-    <div className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center p-5 backdrop-blur-2xl ${alarmOn ? 'bg-[#2a0400]/95' : 'bg-[#090403]/95'}`}>
+    <div data-lock-overlay="true" className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center p-5 backdrop-blur-2xl ${alarmOn ? 'bg-[#2a0400]/95' : 'bg-[#090403]/95'}`}>
       {/* Hidden front-camera capture element */}
       <video ref={videoRef} muted playsInline className="pointer-events-none fixed h-px w-px opacity-0" />
 

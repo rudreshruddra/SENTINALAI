@@ -25,7 +25,9 @@ import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilte
 import { OwnerFaceEnrollModal } from '../components/OwnerFaceEnrollModal'
 import { PowerOffShieldCard } from '../components/PowerOffShieldCard'
 import { SecureImage } from '../components/SecureImage'
+import { TrustDeviceOtpModal, isNewDeviceOtpRequiredError } from '../components/TrustDeviceOtpModal'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
+import { verifyDualLockIfActive } from '../lib/biometric'
 import { formatLocalDateTime, formatLocalTime } from '../lib/time'
 import {
   disableAndroidScreenRecording,
@@ -171,6 +173,13 @@ export function DeviceGuard() {
   }
 
   const toggleNonOwnerScreenRecording = async (enable: boolean) => {
+    if (!enable) {
+      const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to turn OFF non-owner screen recording')
+      if (!dual.allowed) {
+        setFeedback({ kind: 'err', text: dual.error || 'Fingerprint required to disable Screen Recording.' })
+        return
+      }
+    }
     if (enable) {
       if (bgStatus.native) {
         const granted = await requestAndroidScreenRecording()
@@ -205,6 +214,7 @@ export function DeviceGuard() {
   const [incidentFilter, setIncidentFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
   const [logFilter, setLogFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
   const [enroll5Open, setEnroll5Open] = useState(false)
+  const [trustModalOpen, setTrustModalOpen] = useState(false)
 
   useEffect(() => {
     if (guard.data) {
@@ -223,14 +233,18 @@ export function DeviceGuard() {
   }, [preview])
 
   const setPinMutation = useMutation({
-    mutationFn: () => api.post('/guard/pin', { password: pinPassword, pin: ownerPin }),
+    mutationFn: async () => {
+      const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to change Owner PIN')
+      if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
+      return api.post('/guard/pin', { password: pinPassword, pin: ownerPin })
+    },
     onSuccess: () => {
       setPinPassword('')
       setOwnerPin('')
       setFeedback({ kind: 'ok', text: 'Owner PIN saved. You can now arm Device Guard.' })
       void client.invalidateQueries({ queryKey: ['guard'] })
     },
-    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not save owner PIN.') }),
+    onError: (err) => setFeedback({ kind: 'err', text: err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save owner PIN.') }),
   })
 
   const setDuressMutation = useMutation({
@@ -245,7 +259,9 @@ export function DeviceGuard() {
   })
 
   const uploadOwnerFace = useMutation({
-    mutationFn: (file: File) => {
+    mutationFn: async (file: File) => {
+      const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to update Owner Face Identity')
+      if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
       const fd = new FormData()
       fd.append('file', file)
       return api.post('/guard/owner-face', fd)
@@ -255,12 +271,22 @@ export function DeviceGuard() {
       void client.invalidateQueries({ queryKey: ['guard'] })
       void client.invalidateQueries({ queryKey: ['me'] })
     },
-    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not save Owner/Admin face.') }),
+    onError: (err) => {
+      if (isNewDeviceOtpRequiredError(err)) {
+        setTrustModalOpen(true)
+        return
+      }
+      setFeedback({ kind: 'err', text: err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save Owner/Admin face.') })
+    },
   })
 
   const saveSettings = useMutation({
-    mutationFn: (next: GuardConfig & { password?: string }) =>
-      api.put('/guard/settings', {
+    mutationFn: async (next: GuardConfig & { password?: string }) => {
+      if (guard.data?.enabled && !next.enabled) {
+        const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to turn OFF Device Guard')
+        if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required to turn OFF Device Guard.')
+      }
+      return api.put('/guard/settings', {
         enabled: next.enabled,
         photo_after: next.photo_after,
         video_after: next.video_after,
@@ -274,7 +300,8 @@ export function DeviceGuard() {
         screen_record_enabled: Boolean(next.screen_record_enabled ?? shieldPrefs.screenRecordEnabled),
         biometric_lock_enabled: Boolean(next.biometric_lock_enabled),
         password: next.password,
-      }),
+      })
+    },
     onSuccess: () => {
       setDisablePassword('')
       void syncNativeBackgroundService()
@@ -282,7 +309,7 @@ export function DeviceGuard() {
       void client.invalidateQueries({ queryKey: ['guard'] })
       void client.invalidateQueries({ queryKey: ['alerts'] })
     },
-    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not update Device Guard settings.') }),
+    onError: (err) => setFeedback({ kind: 'err', text: err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not update Device Guard settings.') }),
   })
 
   const setAnchor = () => {
@@ -676,7 +703,14 @@ export function DeviceGuard() {
               <div className="mb-3">
                 <button
                   type="button"
-                  onClick={() => setEnroll5Open(true)}
+                  onClick={async () => {
+                    const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to re-scan Owner Face Identity')
+                    if (!dual.allowed) {
+                      setFeedback({ kind: 'err', text: dual.error || 'Fingerprint required.' })
+                      return
+                    }
+                    setEnroll5Open(true)
+                  }}
                   className="inline-flex items-center gap-1.5 rounded-md bg-cyan px-3.5 py-2 text-xs font-bold text-ink"
                 >
                   <ShieldCheck size={14} /> Launch 5-Angle High-Security Owner Scan
@@ -1482,6 +1516,12 @@ export function DeviceGuard() {
           void client.invalidateQueries({ queryKey: ['guard'] })
           void client.invalidateQueries({ queryKey: ['me'] })
         }}
+      />
+
+      <TrustDeviceOtpModal
+        open={trustModalOpen}
+        onClose={() => setTrustModalOpen(false)}
+        onTrusted={() => setFeedback({ kind: 'ok', text: 'Device verified via Email OTP! Retry your Owner face or profile update now.' })}
       />
 
       {/* Evidence Preview Modal */}

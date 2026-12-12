@@ -171,3 +171,25 @@ export async function clearLocalBiometric(): Promise<void> {
   }
   await api.delete(`/auth/biometric?device_id=${encodeURIComponent(deviceId)}`).catch(() => {})
 }
+
+export async function verifyDualLockIfActive(
+  biometricLockEnabled: boolean | undefined,
+  reason: string,
+): Promise<{ allowed: boolean; error?: string }> {
+  if (!biometricLockEnabled) return { allowed: true }
+  const st = await getLocalBiometricState()
+  if (!st.hasLocalCredential) return { allowed: true }
+  const res = await authenticateWithDeviceBiometric('Dual-Lock Security Check', reason)
+  if (!res.ok || !res.biometricToken) {
+    return { allowed: false, error: res.error || 'Dual-Lock requires your live Fingerprint before continuing.' }
+  }
+  try {
+    await api.post('/auth/biometric/verify-action', {
+      device_id: res.deviceId,
+      biometric_token: res.biometricToken,
+    })
+    return { allowed: true }
+  } catch {
+    return { allowed: false, error: 'Fingerprint verification failed on server.' }
+  }
+}

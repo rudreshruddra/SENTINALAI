@@ -5,11 +5,12 @@ from datetime import datetime, timedelta, timezone
 from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
 from uuid import uuid4
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.api.auth import require_trusted_device_for_profile_edit
 from app.core.config import BACKEND_DIR, get_settings
 from app.core.security import current_user, hash_password, verify_password
 from app.database import get_db
@@ -308,7 +309,8 @@ def set_duress_pin(body: PinIn, user: User = Depends(current_user), db: Session 
     return guard_payload(guard)
 
 @router.post("/owner-face")
-async def upload_owner_face(file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+async def upload_owner_face(file: UploadFile = File(...), x_device_id: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    require_trusted_device_for_profile_edit(db, user, x_device_id)
     content_type = (file.content_type or "").split(";")[0].strip().lower()
     if content_type not in {"image/jpeg", "image/png", "image/webp"}:
         raise HTTPException(415, "Use a JPEG, PNG, or WebP image.")
@@ -347,10 +349,12 @@ async def upload_owner_face(file: UploadFile = File(...), user: User = Depends(c
 async def enroll_owner_face_pack(
     files: list[UploadFile] = File(...),
     liveness_frame: UploadFile | None = File(None),
+    x_device_id: str | None = Header(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     """5-Angle + Anti-Spoof Liveness Owner Face Profile Enrollment."""
+    require_trusted_device_for_profile_edit(db, user, x_device_id)
     if not files or len(files) > 8:
         raise HTTPException(422, "Provide 1 to 8 clear Owner angle captures.")
     raw_frames: list[tuple[bytes, str]] = []

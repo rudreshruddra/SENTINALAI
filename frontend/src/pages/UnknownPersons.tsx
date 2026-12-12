@@ -5,6 +5,7 @@ import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilte
 import { SecureImage, SecureVideo } from '../components/SecureImage'
 import { useRealtime } from '../hooks/useRealtime'
 import { api } from '../lib/api'
+import { verifyDualLockIfActive } from '../lib/biometric'
 import { formatLocalDate, formatLocalDateTime, formatLocalTime } from '../lib/time'
 
 type UnknownIncident = {
@@ -51,6 +52,12 @@ export function UnknownPersons() {
   const [searchFilter, setSearchFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
   const [renamingId, setRenamingId] = useState<number | null>(null)
   const [renameText, setRenameText] = useState('')
+  const [bioMsg, setBioMsg] = useState('')
+
+  const guardQuery = useQuery({
+    queryKey: ['guard'],
+    queryFn: async () => (await api.get<{ biometric_lock_enabled?: boolean }>('/guard')).data,
+  })
 
   const foldersQuery = useQuery({
     queryKey: ['unknown-users'],
@@ -67,6 +74,16 @@ export function UnknownPersons() {
     [client],
   )
   useRealtime(onRealtime)
+
+  const guardedRun = async (reason: string, action: () => void) => {
+    setBioMsg('')
+    const dual = await verifyDualLockIfActive(guardQuery.data?.biometric_lock_enabled, reason)
+    if (!dual.allowed) {
+      setBioMsg(dual.error || 'Dual-Lock requires your live Fingerprint.')
+      return
+    }
+    action()
+  }
 
   const deleteFolder = useMutation({
     mutationFn: (id: number) => api.delete(`/guard/unknown-users/${id}`),
@@ -226,6 +243,11 @@ export function UnknownPersons() {
       </div>
 
       {/* Folder Cards */}
+      {bioMsg && (
+        <div className="rounded-lg border border-coral/40 bg-coral/10 px-4 py-2.5 text-xs text-coral">
+          {bioMsg}
+        </div>
+      )}
       {folders.length === 0 ? (
         <div className="glass rounded-xl p-10 text-center text-slate-400">
           <UserX size={36} className="mx-auto text-slate-500" />
@@ -315,7 +337,7 @@ export function UnknownPersons() {
                           <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
-                              onClick={() => markSafeOwner.mutate(folder.id)}
+                              onClick={() => void guardedRun("Confirm Fingerprint to mark as Owner & learn angle", () => markSafeOwner.mutate(folder.id))}
                               className="inline-flex items-center gap-1 rounded border border-lime/40 bg-lime/10 px-1.5 py-0.5 text-[10px] font-semibold text-lime hover:bg-lime/20"
                               title="It's me (Owner) — teach this lighting/angle to my profile and clear folder"
                             >
@@ -334,7 +356,7 @@ export function UnknownPersons() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => deleteFolder.mutate(folder.id)}
+                              onClick={() => void guardedRun("Confirm Fingerprint to delete Unknown User folder", () => deleteFolder.mutate(folder.id))}
                               className="rounded p-1 text-slate-400 hover:bg-coral/15 hover:text-coral"
                               title="Delete folder"
                             >

@@ -87,7 +87,13 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
   }
 
   const loginMutation = useMutation({
-    mutationFn: () => api.post<{ access_token: string; user: SessionUser }>('/auth/login', { email: email.trim(), password }),
+    mutationFn: () =>
+      api.post<{ access_token: string; user: SessionUser }>('/auth/login', {
+        email: email.trim(),
+        password,
+        device_id: getOrCreateDeviceId(),
+        device_label: getDeviceLabel(),
+      }),
     onSuccess: ({ data }) => completeSignIn(data.access_token, data.user),
     onError: (err) => {
       if (err instanceof AxiosError && err.response?.status === 403) {

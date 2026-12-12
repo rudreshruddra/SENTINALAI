@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { OwnerFaceEnrollModal } from '../components/OwnerFaceEnrollModal'
+import { TrustDeviceOtpModal, isNewDeviceOtpRequiredError } from '../components/TrustDeviceOtpModal'
 import { API_ORIGIN, api, apiError, clearSession, saveSession, type SessionUser } from '../lib/api'
-import { clearLocalBiometric, enrollDeviceBiometric, getLocalBiometricState } from '../lib/biometric'
+import { clearLocalBiometric, enrollDeviceBiometric, getLocalBiometricState, verifyDualLockIfActive } from '../lib/biometric'
 
 type Profile = { full_name:string; email:string; email_verified?:boolean; phone:string; phone_verified?:boolean; verified_phone?:string; location_label:string; avatar_path:string; emergency_mode:boolean }
 type Preferences = { push_enabled:boolean; email_enabled:boolean; sms_enabled:boolean; weekly_summary:boolean; lockdown_on_security_error:boolean }
@@ -43,6 +44,7 @@ export function Settings() {
   const [profileErr, setProfileErr] = useState('')
   const [avatarSaved, setAvatarSaved] = useState(false)
   const [enroll5Open, setEnroll5Open] = useState(false)
+  const [trustModalOpen, setTrustModalOpen] = useState(false)
   const [bioMsg, setBioMsg] = useState('')
   const [bioBusy, setBioBusy] = useState(false)
   const [bioLocal, setBioLocal] = useState<{ supported: boolean; hasLocalCredential: boolean; mode: string }>({
@@ -56,14 +58,18 @@ export function Settings() {
   })
   const guardQuery = useQuery({
     queryKey: ['guard'],
-    queryFn: async () => (await api.get<{ enrolled_angles_count?: number }>('/guard')).data,
+    queryFn: async () => (await api.get<{ enrolled_angles_count?: number; biometric_lock_enabled?: boolean }>('/guard')).data,
   })
   useEffect(() => {
     void getLocalBiometricState().then(setBioLocal)
   }, [])
   useEffect(() => { if (me.data) setProfile(me.data) }, [me.data])
   const profileSave = useMutation({
-    mutationFn: () => api.put('/me', profile),
+    mutationFn: async () => {
+      const dual = await verifyDualLockIfActive(guardQuery.data?.biometric_lock_enabled, 'Confirm Fingerprint to update Owner Profile')
+      if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
+      return api.put('/me', profile)
+    },
     onSuccess: () => {
       setProfileErr('')
       setProfileSaved(true)
@@ -72,18 +78,34 @@ export function Settings() {
     },
     onError: (err) => {
       setProfileSaved(false)
-      setProfileErr(apiError(err, 'Could not save profile.'))
+      if (isNewDeviceOtpRequiredError(err)) {
+        setTrustModalOpen(true)
+        return
+      }
+      setProfileErr(err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save profile.'))
     },
   })
   const preferenceSave = useMutation({ mutationFn:(next:Preferences) => api.put('/preferences/notifications', next), onSuccess:() => client.invalidateQueries({queryKey:['prefs']}) })
   const deviceAdd = useMutation({ mutationFn:() => api.post('/devices', device), onSuccess:() => { client.invalidateQueries({queryKey:['devices']}); setDevice({name:'',platform:'Android'}) } })
   const deviceRemove = useMutation({ mutationFn:(id:number) => api.delete(`/devices/${id}`), onSuccess:() => client.invalidateQueries({queryKey:['devices']}) })
   const avatarUpload = useMutation({
-    mutationFn:(file:File) => { const form = new FormData(); form.append('file', file); return api.post('/me/avatar', form) },
+    mutationFn: async (file:File) => {
+      const dual = await verifyDualLockIfActive(guardQuery.data?.biometric_lock_enabled, 'Confirm Fingerprint to replace Owner Face photo')
+      if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
+      const form = new FormData(); form.append('file', file); return api.post('/me/avatar', form)
+    },
     onSuccess:() => {
       setAvatarSaved(true)
       void client.invalidateQueries({queryKey:['me']})
+      void client.invalidateQueries({queryKey:['guard']})
       window.setTimeout(() => setAvatarSaved(false), 3000)
+    },
+    onError: (err) => {
+      if (isNewDeviceOtpRequiredError(err)) {
+        setTrustModalOpen(true)
+        return
+      }
+      setProfileErr(err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not upload face photo.'))
     },
   })
   if (!profile || !preferences.data) return <p className="text-slate-400">Loading your preferences...</p>
@@ -111,6 +133,7 @@ export function Settings() {
   }
   return <div className="mx-auto max-w-5xl"><p className="text-sm font-semibold text-cyan">PERSONAL PROTECTION</p><h1 className="mt-1 text-3xl font-semibold">Settings</h1><div className="mt-7 grid gap-5 lg:grid-cols-2"><section className="glass rounded-lg p-5"><h2 className="font-semibold">Profile and recovery</h2><div className="mt-5 flex flex-wrap items-center gap-4"><AvatarCapture avatar={profile.avatar_path} onCapture={file => avatarUpload.mutate(file)}/><div className="max-w-sm space-y-2"><p className="text-xs leading-5 text-slate-400">Your Owner Face protects Admin controls and prevents false threats in low light or side angles.</p><div className="flex flex-wrap items-center gap-2"><button type="button" onClick={() => setEnroll5Open(true)} className="inline-flex items-center gap-1.5 rounded-md bg-cyan px-3 py-1.5 text-xs font-bold text-ink"><ShieldCheck size={14}/> 5-Angle High-Security Scan</button><span className="rounded-full border border-lime/35 bg-lime/10 px-2.5 py-0.5 text-[11px] font-medium text-lime">{guardQuery.data?.enrolled_angles_count || 0} / 8 angles saved</span></div></div></div><div className="mt-4 flex flex-wrap gap-2 text-xs"><span className={`rounded-full border px-2.5 py-0.5 font-medium ${profile.email_verified ? 'border-lime/40 bg-lime/10 text-lime' : 'border-amber-400/40 bg-amber-500/10 text-amber-200'}`}>Email: {profile.email_verified ? 'Verified' : 'Unverified'}</span><span className={`rounded-full border px-2.5 py-0.5 font-medium ${profile.phone_verified ? 'border-lime/40 bg-lime/10 text-lime' : 'border-cyan/40 bg-cyan/10 text-cyan'}`}>Phone Link: {profile.phone_verified ? `Verified (${profile.verified_phone || profile.phone})` : 'Pending verification'}</span></div><div className="mt-4 grid gap-3"><input value={profile.full_name} onChange={e => setProfile({...profile,full_name:e.target.value})} placeholder="Name"/><input value={profile.phone} onChange={e => setProfile({...profile,phone:e.target.value})} placeholder="Phone number"/><input value={profile.location_label} onChange={e => setProfile({...profile,location_label:e.target.value})} placeholder="Home or recovery location label"/></div><label className="mt-4 flex items-center justify-between rounded-md bg-white/[.04] p-3 text-sm"><span>Emergency mode<small className="block text-slate-400">Prioritize contact and threat notices</small></span><input className="h-4 w-4" type="checkbox" checked={profile.emergency_mode} onChange={e => setProfile({...profile,emergency_mode:e.target.checked})}/></label><button onClick={() => profileSave.mutate()} disabled={profileSave.isPending} className={`mt-4 flex items-center gap-2 rounded-md px-4 py-2 text-sm font-semibold text-ink disabled:opacity-60 ${profileSaved ? 'bg-lime' : 'bg-cyan'}`}>{profileSaved ? <><CheckCircle2 size={16}/> Saved profile</> : profileSave.isPending ? 'Saving...' : <><Save size={16}/> Save profile</>}</button>{profileSaved && <p className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-lime"><CheckCircle2 size={14}/> Profile changes saved to your account.</p>}{profileErr && <p className="mt-2.5 text-xs text-coral">{profileErr}</p>}{avatarSaved && <p className="mt-2 text-xs text-lime">Profile photo updated.</p>}</section><section className="glass rounded-lg p-5"><h2 className="font-semibold">Notification choices</h2><div className="mt-4 space-y-2">{([['push_enabled','Browser alerts'],['email_enabled','Email alerts'],['sms_enabled','SMS escalation'],['weekly_summary','Weekly security summary'],['lockdown_on_security_error','Lock device & sound buzz alarm on security error']] as [keyof Preferences,string][]).map(([key,label]) => <label key={key} className="flex items-center justify-between rounded-md bg-white/[.04] p-3 text-sm"><span>{label}</span><input className="h-4 w-4" type="checkbox" checked={preferences.data[key]} onChange={() => toggle(key)}/></label>)}</div></section></div><section className="glass mt-5 rounded-lg p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><Fingerprint className="text-lime" size={20}/><div><h2 className="font-semibold">Hardware Fingerprint Sign-In &amp; Dual-Lock</h2><p className="text-xs text-slate-400">Bind this device’s real fingerprint sensor (Android KeyStore / Windows Hello) for instant sign-in and Owner lock verification.</p></div></div><span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${bioLocal.hasLocalCredential ? 'bg-lime/15 text-lime' : 'bg-white/10 text-slate-400'}`}>{bioLocal.hasLocalCredential ? 'BOUND ON THIS DEVICE' : bioLocal.supported ? 'READY TO BIND' : 'SENSOR UNAVAILABLE'}</span></div><div className="mt-4 flex flex-wrap items-center gap-3">{!bioLocal.hasLocalCredential ? <button type="button" disabled={bioBusy || !bioLocal.supported} onClick={() => void handleEnableFingerprint()} className="inline-flex items-center gap-2 rounded-md bg-lime px-4 py-2 text-xs font-bold text-ink disabled:opacity-50"><Fingerprint size={15}/> {bioBusy ? 'Waiting for Fingerprint...' : 'Enable Fingerprint Sign-In'}</button> : <button type="button" disabled={bioBusy} onClick={() => void handleRevokeFingerprint()} className="inline-flex items-center gap-2 rounded-md border border-coral/40 bg-coral/10 px-4 py-2 text-xs font-semibold text-coral"><Trash2 size={14}/> Disable Fingerprint on This Device</button>}<span className="text-xs text-slate-400">Linked devices: <strong className="text-white">{bioStatusQuery.data?.enrolled_devices ?? 0}</strong></span></div>{bioMsg && <p className="mt-2.5 text-xs text-cyan">{bioMsg}</p>}</section><section className="glass mt-5 rounded-lg p-5"><div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><KeyRound className="text-cyan" size={18}/><h2 className="font-semibold">Password &amp; Sessions</h2></div><button onClick={() => logoutAll.mutate()} className="flex items-center gap-1.5 rounded-md border border-coral/40 px-3 py-1.5 text-xs text-coral hover:bg-coral/10"><LogOut size={14}/> Sign out all devices</button></div><div className="mt-4 grid gap-3 sm:grid-cols-3"><input type="password" placeholder="Current password" value={pwForm.current_password} onChange={e => setPwForm({...pwForm, current_password: e.target.value})}/><input type="password" placeholder="New strong password" value={pwForm.new_password} onChange={e => setPwForm({...pwForm, new_password: e.target.value})}/><button disabled={!pwForm.current_password || pwForm.new_password.length < 8 || changePw.isPending} onClick={() => changePw.mutate()} className="rounded-md bg-cyan px-4 py-2 text-sm font-semibold text-ink disabled:opacity-50">{changePw.isPending ? 'Updating...' : 'Update password'}</button></div>{pwStatus && <p className={`mt-3 text-xs ${pwStatus.ok ? 'text-lime' : 'text-coral'}`}>{pwStatus.text}</p>}</section><section className="glass mt-5 rounded-lg p-5"><div className="flex items-center justify-between"><div><h2 className="font-semibold">Your devices</h2><p className="text-sm text-slate-400">Add or remove devices in your security workspace.</p></div><Shield className="text-lime"/></div><div className="mt-4 flex flex-wrap gap-2"><input className="max-w-xs" placeholder="Device name" value={device.name} onChange={e => setDevice({...device,name:e.target.value})}/><select value={device.platform} onChange={e => setDevice({...device,platform:e.target.value})} className="rounded-md border border-white/15 bg-ink px-3 text-sm"><option>Android</option><option>iOS</option><option>Windows</option><option>macOS</option><option>Linux</option></select><button disabled={!device.name} onClick={() => deviceAdd.mutate()} className="flex items-center gap-1 rounded-md bg-lime px-3 py-2 text-sm font-semibold text-ink"><Plus size={16}/> Add device</button></div><div className="mt-4 grid gap-2 md:grid-cols-2">{devices.data?.map(item => <div key={item.id} className="flex items-center justify-between rounded-md bg-white/[.04] p-3"><div><p className="font-medium">{item.name}</p><p className="text-xs text-slate-400">{item.platform} · {item.status}</p></div><button aria-label={`Remove ${item.name}`} onClick={() => deviceRemove.mutate(item.id)} className="p-2 text-coral"><Trash2 size={17}/></button></div>)}</div></section>
   <OwnerFaceEnrollModal open={enroll5Open} onClose={() => setEnroll5Open(false)} onCompleted={() => { setAvatarSaved(true); void client.invalidateQueries({ queryKey: ['me'] }); void client.invalidateQueries({ queryKey: ['guard'] }); window.setTimeout(() => setAvatarSaved(false), 4000) }} />
+  <TrustDeviceOtpModal open={trustModalOpen} onClose={() => setTrustModalOpen(false)} onTrusted={() => setProfileErr('Device verified! Retry saving your profile or face photo now.')} />
   <section className="glass mt-5 rounded-lg p-5">
     <p className="text-xs font-semibold uppercase tracking-widest text-cyan">COMPLETE USER MANUAL</p>
     <h2 className="mt-1 text-lg font-semibold text-white">App Guide: How Every SentinelAI Tab Works</h2>

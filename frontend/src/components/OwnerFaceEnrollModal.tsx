@@ -2,6 +2,7 @@ import { AlertCircle, Camera, CheckCircle2, RefreshCw, ShieldCheck, X } from 'lu
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, apiError } from '../lib/api'
+import { TrustDeviceOtpModal, isNewDeviceOtpRequiredError } from './TrustDeviceOtpModal'
 
 const STEPS = [
   { key: 'front', title: '1 / 5 · Front Straight', prompt: 'Look directly at the camera in normal light.' },
@@ -25,6 +26,7 @@ export function OwnerFaceEnrollModal({
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [trustModalOpen, setTrustModalOpen] = useState(false)
   const [captured, setCaptured] = useState<{ blob: Blob; previewUrl: string }[]>([])
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -110,7 +112,11 @@ export function OwnerFaceEnrollModal({
       onCompleted(data)
       onClose()
     } catch (err) {
-      setError(apiError(err, 'Could not save 5-angle Owner profile. Ensure live movement and retry step 5.'))
+      if (isNewDeviceOtpRequiredError(err)) {
+        setTrustModalOpen(true)
+      } else {
+        setError(apiError(err, 'Could not save 5-angle Owner profile. Ensure live movement and retry step 5.'))
+      }
     } finally {
       setBusy(false)
     }
@@ -214,6 +220,11 @@ export function OwnerFaceEnrollModal({
           </div>
         </div>
       </div>
+      <TrustDeviceOtpModal
+        open={trustModalOpen}
+        onClose={() => setTrustModalOpen(false)}
+        onTrusted={() => setError('Device verified! Tap Complete Liveness & Save Profile again.')}
+      />
     </div>,
     document.body,
   )

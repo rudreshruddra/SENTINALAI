@@ -4,10 +4,11 @@ from datetime import datetime, timezone
 from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
 from uuid import uuid4
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
+from app.api.auth import require_trusted_device_for_profile_edit
 from app.core.config import BACKEND_DIR
 from app.core.security import current_user, websocket_user_id
 from app.database import SessionLocal, get_db
@@ -44,12 +45,14 @@ def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
             "last_login_at": user.last_login_at, "phone": phone_val, "location_label": profile.location_label,
             "avatar_path": profile.avatar_path, "emergency_mode": profile.emergency_mode}
 @router.put("/me")
-def update_me(body: ProfileIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def update_me(body: ProfileIn, x_device_id: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    require_trusted_device_for_profile_edit(db, user, x_device_id)
     profile = profile_for(db, user)
     user.full_name = body.full_name; profile.phone = body.phone; profile.location_label = body.location_label; profile.emergency_mode = body.emergency_mode
     db.commit(); return {"ok": True}
 @router.post("/me/avatar")
-async def upload_avatar(file: UploadFile = File(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+async def upload_avatar(file: UploadFile = File(...), x_device_id: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    require_trusted_device_for_profile_edit(db, user, x_device_id)
     if file.content_type not in {"image/jpeg", "image/png", "image/webp"}: raise HTTPException(415, "Use a JPEG, PNG, or WebP image")
     content = await file.read()
     if len(content) > 5_000_000: raise HTTPException(413, "Image must be smaller than 5 MB")
