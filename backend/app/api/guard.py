@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from app.core.config import BACKEND_DIR, get_settings
 from app.core.security import current_user, hash_password, verify_password
 from app.database import get_db
-from app.models import AccessGrant, AccessLog, Geofence, GuardSettings, IntrusionIncident, TrustedContact, UnknownPerson, User, UserProfile
-from app.services.face import check_face_readability, compute_face_signature, face_similarity, is_same_face, stamp_geotag_on_image
+from app.models import AccessGrant, AccessLog, Geofence, GuardSettings, IntrusionIncident, TrustedContact, UnknownPerson, User, UserBiometricCredential, UserProfile
+from app.services.face import check_face_readability, check_liveness_pair, compute_face_signature, face_similarity, is_same_face, match_face_gallery, stamp_geotag_on_image
 from app.services.notify import record_event
 
 router = APIRouter(prefix="/guard", tags=["Device Guard"])
@@ -39,6 +39,7 @@ class GuardSettingsIn(BaseModel):
     lock_on_move: bool = True
     move_range_meters: int = Field(default=200, ge=25, le=50000)
     screen_record_enabled: bool = False
+    biometric_lock_enabled: bool = False
     password: str | None = Field(default=None, max_length=128)
 
 class GrantIn(BaseModel):
@@ -111,14 +112,15 @@ def guard_payload(guard: GuardSettings) -> dict:
             "move_range_meters": guard.move_range_meters or 200, "anchor_lat": guard.anchor_lat or "", "anchor_lon": guard.anchor_lon or "",
             "anchor_accuracy": guard.anchor_accuracy or 0, "anchor_label": guard.anchor_label or "",
             "anchor_updated_at": guard.anchor_updated_at, "screen_record_enabled": bool(guard.screen_record_enabled),
+            "biometric_lock_enabled": bool(guard.biometric_lock_enabled),
             "failed_streak": guard.failed_streak}
 
 def _check_not_owner_or_duplicate_face(db: Session, user: User, sig: str, *, exclude_grant_id: int | None = None) -> None:
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
-    if profile and profile.face_signature and is_same_face(sig, profile.face_signature):
+    if profile and match_face_gallery(sig, profile.face_signatures_json or "", profile.face_signature or "") >= 0.54:
         raise HTTPException(409, "Security conflict: This face matches the Owner/Admin face. An accessed user cannot have the same face as the Admin.")
     for admin_prof in db.scalars(select(UserProfile).join(User, User.id == UserProfile.user_id).where(User.is_admin == True)).all():  # noqa: E712
-        if admin_prof.face_signature and is_same_face(sig, admin_prof.face_signature):
+        if match_face_gallery(sig, admin_prof.face_signatures_json or "", admin_prof.face_signature or "") >= 0.54:
             raise HTTPException(409, "Security conflict: This face matches an Administrator face. Use the accessed person's own live face.")
     for other in db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id, AccessGrant.active == True)).all():  # noqa: E712
         if exclude_grant_id and other.id == exclude_grant_id:
@@ -155,8 +157,12 @@ def _authorized_face_match(db: Session, user: User, captured_sig: str) -> str | 
     if not captured_sig:
         return None
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
-    owner_sig = (profile.face_signature if profile else "") or ""
-    if owner_sig and (is_same_face(captured_sig, owner_sig) or face_similarity(captured_sig, owner_sig) >= 0.42):
+    owner_score = (
+        match_face_gallery(captured_sig, profile.face_signatures_json or "", profile.face_signature or "")
+        if profile
+        else 0.0
+    )
+    if owner_score >= 0.42:
         return "Owner"
     for grant in active_grants(db, user):
         if grant.face_signature and (is_same_face(captured_sig, grant.face_signature) or face_similarity(captured_sig, grant.face_signature) >= 0.45):
@@ -250,11 +256,24 @@ def _purge_revoked_locations(db: Session, user: User, guard: GuardSettings) -> b
     return changed
 
 
+def _enrolled_angles_count(db: Session, user: User) -> int:
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if not profile:
+        return 0
+    try:
+        items = json.loads(profile.face_signatures_json or "[]")
+        if isinstance(items, list) and items:
+            return len([x for x in items if isinstance(x, str) and x])
+    except Exception:
+        pass
+    return 1 if profile.face_signature else 0
+
+
 @router.get("")
 def get_guard(user: User = Depends(current_user), db: Session = Depends(get_db)):
     guard = guard_for(db, user)
     _purge_revoked_locations(db, user, guard)
-    return {**guard_payload(guard), "grants": len(active_grants(db, user))}
+    return {**guard_payload(guard), "grants": len(active_grants(db, user)), "enrolled_angles_count": _enrolled_angles_count(db, user)}
 
 @router.post("/pin")
 def set_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -310,10 +329,93 @@ async def upload_owner_face(file: UploadFile = File(...), user: User = Depends(c
         profile = UserProfile(user_id=user.id); db.add(profile)
     profile.avatar_path = face_url
     profile.face_signature = sig
+    try:
+        existing_list = json.loads(profile.face_signatures_json or "[]")
+        if not isinstance(existing_list, list):
+            existing_list = []
+    except Exception:
+        existing_list = []
+    existing_list = ([sig] + [s for s in existing_list if isinstance(s, str) and s and s != sig])[:8]
+    profile.face_signatures_json = json.dumps(existing_list)
     guard = guard_for(db, user)
     guard.owner_face_path = face_url
     db.commit()
-    return {"owner_face_path": face_url}
+    return {"owner_face_path": face_url, "enrolled_angles_count": len(existing_list)}
+
+
+@router.post("/owner-face/enroll-pack")
+async def enroll_owner_face_pack(
+    files: list[UploadFile] = File(...),
+    liveness_frame: UploadFile | None = File(None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """5-Angle + Anti-Spoof Liveness Owner Face Profile Enrollment."""
+    if not files or len(files) > 8:
+        raise HTTPException(422, "Provide 1 to 8 clear Owner angle captures.")
+    raw_frames: list[tuple[bytes, str]] = []
+    for f in files:
+        ct = (f.content_type or "image/jpeg").split(";")[0].strip().lower()
+        if ct not in {"image/jpeg", "image/png", "image/webp"}:
+            raise HTTPException(415, "Use JPEG, PNG, or WebP images.")
+        data = await f.read()
+        if not data or len(data) > 5_000_000:
+            raise HTTPException(413, "Each angle image must be under 5 MB.")
+        raw_frames.append((data, ct))
+
+    if liveness_frame is not None and raw_frames:
+        live_bytes = await liveness_frame.read()
+        if live_bytes:
+            ok_live, live_reason = check_liveness_pair(raw_frames[-1][0], live_bytes)
+            if not ok_live:
+                raise HTTPException(422, live_reason)
+
+    sigs: list[str] = []
+    active_user_grants = db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id, AccessGrant.active == True)).all()  # noqa: E712
+    for data, _ in raw_frames:
+        sig = compute_face_signature(data)
+        if not sig:
+            continue
+        for grant in active_user_grants:
+            if grant.face_signature and is_same_face(sig, grant.face_signature):
+                raise HTTPException(409, f"Security conflict: One of the captures matches accessed user '{grant.name}'.")
+        sigs.append(sig)
+
+    if not sigs:
+        raise HTTPException(422, "Could not extract clear Owner face features. Ensure good front lighting and retry.")
+
+    faces_dir = BACKEND_DIR / "uploads" / "faces"
+    faces_dir.mkdir(parents=True, exist_ok=True)
+    lead_bytes, lead_ct = raw_frames[0]
+    ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[lead_ct]
+    filename = f"owner-{user.id}-{uuid4().hex}.{ext}"
+    (faces_dir / filename).write_bytes(lead_bytes)
+    face_url = f"/uploads/faces/{filename}"
+
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if not profile:
+        profile = UserProfile(user_id=user.id)
+        db.add(profile)
+    profile.avatar_path = face_url
+    profile.face_signature = sigs[0]
+    profile.face_signatures_json = json.dumps(sigs[:8])
+    guard = guard_for(db, user)
+    guard.owner_face_path = face_url
+    guard.updated_at = now()
+    db.commit()
+    return {"ok": True, "owner_face_path": face_url, "enrolled_angles_count": len(sigs[:8])}
+
+
+@router.post("/liveness-check")
+async def verify_live_pair(
+    frame_a: UploadFile = File(...),
+    frame_b: UploadFile = File(...),
+    user: User = Depends(current_user),
+):
+    a_bytes = await frame_a.read()
+    b_bytes = await frame_b.read()
+    ok, message = check_liveness_pair(a_bytes, b_bytes)
+    return {"live": ok, "message": message}
 
 @router.put("/settings")
 async def update_settings(body: GuardSettingsIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -859,6 +961,34 @@ async def unlock(body: UnlockIn, background: BackgroundTasks, user: User = Depen
                            background=background, email=guard.email_alerts, notify_admins=True,
                            action="Check the Device Guard evidence in SentinelAI and secure your device.")
     return {"result": "denied", "attempts": streak, "log_id": log.id, "actions": actions}
+
+
+@router.post("/unlock-biometric")
+def unlock_with_biometric(
+    body: dict,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    device_id = str(body.get("device_id") or "")
+    bio_token = str(body.get("biometric_token") or "")
+    device_label = str(body.get("device_label") or "This device")
+    cred = db.scalar(
+        select(UserBiometricCredential).where(
+            UserBiometricCredential.user_id == user.id,
+            UserBiometricCredential.device_id == device_id,
+        )
+    )
+    if not cred or not bio_token or not verify_password(bio_token, cred.secret_hash):
+        raise HTTPException(401, "Fingerprint verification failed for this account.")
+    cred.last_used_at = now()
+    guard = guard_for(db, user)
+    guard.failed_streak = 0
+    guard.last_failed_at = None
+    log = AccessLog(user_id=user.id, actor="Owner (Fingerprint)", outcome="owner", device_label=device_label)
+    db.add(log)
+    db.commit()
+    db.refresh(log)
+    return {"result": "owner", "attempts": 0, "actor": "Owner (Fingerprint)", "log_id": log.id}
 
 @router.post("/incidents")
 async def upload_incident(background: BackgroundTasks, file: UploadFile = File(...), kind: str = Form(...), attempts: int = Form(0),
@@ -1429,3 +1559,47 @@ def delete_unknown_user(person_id: int, user: User = Depends(current_user), db: 
     db.delete(person)
     db.commit()
     return {"ok": True, "deleted": True}
+
+
+@router.post("/unknown-persons/{person_id}/mark-safe-owner")
+def mark_unknown_as_owner_learn_angle(
+    person_id: int,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Owner confirms an Unknown User capture was actually them — teaches this lighting/angle to profile & clears false folder."""
+    person = db.get(UnknownPerson, person_id)
+    if not person or person.user_id != user.id:
+        raise HTTPException(404, "Folder not found")
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if not profile:
+        profile = UserProfile(user_id=user.id)
+        db.add(profile)
+    learned = 0
+    if person.face_signature:
+        try:
+            items = json.loads(profile.face_signatures_json or "[]")
+            if not isinstance(items, list):
+                items = []
+        except Exception:
+            items = []
+        if profile.face_signature and profile.face_signature not in items:
+            items.insert(0, profile.face_signature)
+        if person.face_signature not in items:
+            items.append(person.face_signature)
+        items = items[-8:]
+        profile.face_signatures_json = json.dumps(items)
+        learned = len(items)
+
+    items_inc = db.scalars(
+        select(IntrusionIncident).where(IntrusionIncident.user_id == user.id, IntrusionIncident.unknown_person_id == person.id)
+    ).all()
+    for inc in items_inc:
+        if inc.evidence_file:
+            evidence_path(inc).unlink(missing_ok=True)
+        db.delete(inc)
+    if person.sample_photo_file:
+        (Path(get_settings().evidence_dir) / person.sample_photo_file).unlink(missing_ok=True)
+    db.delete(person)
+    db.commit()
+    return {"ok": True, "learned_angles": learned}

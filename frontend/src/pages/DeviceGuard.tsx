@@ -22,6 +22,7 @@ import {
 import { useEffect, useState } from 'react'
 import { FaceCapture } from '../components/FaceCapture'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
+import { OwnerFaceEnrollModal } from '../components/OwnerFaceEnrollModal'
 import { PowerOffShieldCard } from '../components/PowerOffShieldCard'
 import { SecureImage } from '../components/SecureImage'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
@@ -43,6 +44,8 @@ type GuardConfig = {
   configured: boolean
   duress_configured?: boolean
   owner_face_path?: string
+  enrolled_angles_count?: number
+  biometric_lock_enabled?: boolean
   enabled: boolean
   photo_after: number
   video_after: number
@@ -201,6 +204,7 @@ export function DeviceGuard() {
   const [preview, setPreview] = useState<{ title: string; kind: 'photo' | 'video'; meta: string; url: string } | null>(null)
   const [incidentFilter, setIncidentFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
   const [logFilter, setLogFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
+  const [enroll5Open, setEnroll5Open] = useState(false)
 
   useEffect(() => {
     if (guard.data) {
@@ -268,6 +272,7 @@ export function DeviceGuard() {
         lock_on_move: next.lock_on_move,
         move_range_meters: next.move_range_meters,
         screen_record_enabled: Boolean(next.screen_record_enabled ?? shieldPrefs.screenRecordEnabled),
+        biometric_lock_enabled: Boolean(next.biometric_lock_enabled),
         password: next.password,
       }),
     onSuccess: () => {
@@ -659,14 +664,28 @@ export function DeviceGuard() {
             </button>
 
             <div className="mt-4 border-t border-white/10 pt-4">
-              <p className="text-xs font-semibold text-slate-300">OWNER / ADMIN FACE IDENTITY</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-300">OWNER / ADMIN FACE IDENTITY</p>
+                <span className="rounded-full border border-lime/35 bg-lime/10 px-2 py-0.5 text-[10px] font-semibold text-lime">
+                  {guard.data?.enrolled_angles_count || 0} / 8 angles
+                </span>
+              </div>
               <p className="mt-0.5 mb-2.5 text-[11px] text-slate-400">
-                Enroll your Admin face so no accessed user can ever register your face on their grant.
+                Use 5-Angle High-Security Scan + Liveness Check so partial angles &amp; dim light recognize you reliably while blocking static photos.
               </p>
+              <div className="mb-3">
+                <button
+                  type="button"
+                  onClick={() => setEnroll5Open(true)}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-cyan px-3.5 py-2 text-xs font-bold text-ink"
+                >
+                  <ShieldCheck size={14} /> Launch 5-Angle High-Security Owner Scan
+                </button>
+              </div>
               <FaceCapture
                 previewUrl={draft.owner_face_path ? `${API_ORIGIN}${draft.owner_face_path}` : null}
                 onCapture={(file) => uploadOwnerFace.mutate(file)}
-                label="Enroll Owner/Admin face"
+                label="Quick Single Photo Update"
               />
             </div>
 
@@ -809,6 +828,21 @@ export function DeviceGuard() {
                 />
               </label>
             </div>
+
+            <label className="flex items-center justify-between gap-3 rounded-lg border border-lime/25 bg-lime/[.05] p-3 text-xs">
+              <span>
+                <strong className="text-lime">Dual-Lock (Owner PIN + Live Fingerprint)</strong>
+                <small className="mt-0.5 block text-[11px] text-slate-400">
+                  Even if someone learns your Owner PIN, require your bound hardware Fingerprint before Owner unlock completes.
+                </small>
+              </span>
+              <input
+                type="checkbox"
+                className="h-4 w-4 shrink-0"
+                checked={Boolean(draft.biometric_lock_enabled)}
+                onChange={(e) => setDraft({ ...draft, biometric_lock_enabled: e.target.checked })}
+              />
+            </label>
 
             <div className="rounded-lg border border-cyan/25 bg-cyan/5 p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1436,6 +1470,19 @@ export function DeviceGuard() {
 
       {/* Power-Off & Anti-Shutdown Shield */}
       <PowerOffShieldCard guardEnabled={Boolean(guard.data?.enabled)} />
+
+      <OwnerFaceEnrollModal
+        open={enroll5Open}
+        onClose={() => setEnroll5Open(false)}
+        onCompleted={(info) => {
+          setFeedback({
+            kind: 'ok',
+            text: `Saved ${info.enrolled_angles_count} Owner face angles with live motion anti-spoof verification.`,
+          })
+          void client.invalidateQueries({ queryKey: ['guard'] })
+          void client.invalidateQueries({ queryKey: ['me'] })
+        }}
+      />
 
       {/* Evidence Preview Modal */}
       {preview && (

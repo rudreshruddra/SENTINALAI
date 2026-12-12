@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarDays, Camera, Check, Edit3, FolderOpen, MapPin, Pencil, Trash2, UserX, Video } from 'lucide-react'
+import { CalendarDays, Camera, Check, Edit3, FolderOpen, MapPin, Pencil, ShieldCheck, Trash2, UserX, Video } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { SecureImage, SecureVideo } from '../components/SecureImage'
@@ -93,6 +93,25 @@ export function UnknownPersons() {
       setRenamingId(null)
       setRenameText('')
       void client.invalidateQueries({ queryKey: ['unknown-users'] })
+    },
+  })
+
+  const markSafeOwner = useMutation({
+    mutationFn: (id: number) => api.post(`/guard/unknown-users/${id}/mark-safe-owner`),
+    onMutate: async (id) => {
+      await client.cancelQueries({ queryKey: ['unknown-users'] })
+      const prev = client.getQueryData<UnknownPersonFolder[]>(['unknown-users'])
+      client.setQueryData<UnknownPersonFolder[]>(['unknown-users'], (old = []) => old.filter((f) => f.id !== id))
+      if (selectedId === id) setSelectedId('all')
+      return { prev }
+    },
+    onError: (_err, _id, ctx) => {
+      if (ctx?.prev) client.setQueryData(['unknown-users'], ctx.prev)
+    },
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: ['unknown-users'] })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+      void client.invalidateQueries({ queryKey: ['guard-incidents'] })
     },
   })
 
@@ -294,6 +313,14 @@ export function UnknownPersons() {
                         <div className="flex items-center justify-between gap-2">
                           <h3 className="truncate font-semibold text-white">{folder.label}</h3>
                           <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => markSafeOwner.mutate(folder.id)}
+                              className="inline-flex items-center gap-1 rounded border border-lime/40 bg-lime/10 px-1.5 py-0.5 text-[10px] font-semibold text-lime hover:bg-lime/20"
+                              title="It's me (Owner) — teach this lighting/angle to my profile and clear folder"
+                            >
+                              <ShieldCheck size={11} /> It&apos;s Me
+                            </button>
                             <button
                               type="button"
                               onClick={() => {

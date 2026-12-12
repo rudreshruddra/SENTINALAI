@@ -1,17 +1,25 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { AxiosError } from 'axios'
-import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff, KeyRound, Mail, ShieldCheck } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { AlertCircle, ArrowRight, CheckCircle2, Eye, EyeOff, Fingerprint, Globe2, KeyRound, Mail, MessageSquare, Phone, ShieldCheck } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import type React from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Logo } from '../components/Logo'
 import { api, apiError, getToken, saveSession, type SessionUser } from '../lib/api'
 import { stopNativeBackgroundService } from '../lib/backgroundShield'
+import { authenticateWithDeviceBiometric, getDeviceLabel, getLocalBiometricState, getOrCreateDeviceId } from '../lib/biometric'
+import { COUNTRIES, formatPhoneWithCountry } from '../lib/countries'
+import { type FirebaseConfirmation, type FirebaseWebConfig, sendFirebasePhoneSms, signInWithGooglePicker } from '../lib/firebaseAuth'
 
 type AuthMode = 'login' | 'register' | 'verify' | 'forgot'
+type TryWayTab = 'none' | 'phone' | 'email_otp'
 type AuthConfig = {
   verification_required: boolean
   email_delivery: 'smtp' | 'outbox'
+  firebase_phone_enabled?: boolean
+  firebase_google_enabled?: boolean
+  biometric_enabled?: boolean
+  firebase?: FirebaseWebConfig | null
   allowed_domains: string[]
   password_policy: string
 }
@@ -39,6 +47,16 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
   const [info, setInfo] = useState('')
   const [devCode, setDevCode] = useState('')
   const [errorMsg, setErrorMsg] = useState('')
+  const [tryWay, setTryWay] = useState<TryWayTab>('none')
+  const [countryDial, setCountryDial] = useState('+91')
+  const [phoneInput, setPhoneInput] = useState('')
+  const [phoneOtpStep, setPhoneOtpStep] = useState<'input' | 'sms' | 'email_otp'>('input')
+  const [tryOtpSent, setTryOtpSent] = useState(false)
+  const [tryOtpCode, setTryOtpCode] = useState('')
+  const [googleBusy, setGoogleBusy] = useState(false)
+  const [bioReady, setBioReady] = useState(false)
+  const [bioBusy, setBioBusy] = useState(false)
+  const smsConfirmRef = useRef<FirebaseConfirmation | null>(null)
 
   useEffect(() => {
     setMode(initialMode)
@@ -46,9 +64,14 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
     setInfo('')
     setDevCode('')
     setResetSent(false)
+    setTryWay('none')
+    setPhoneOtpStep('input')
+    setTryOtpSent(false)
+    setTryOtpCode('')
     if (!getToken()) {
       void stopNativeBackgroundService()
     }
+    void getLocalBiometricState().then((st) => setBioReady(st.hasLocalCredential))
   }, [initialMode])
 
   const config = useQuery({
@@ -140,6 +163,144 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
     onError: (err) => setErrorMsg(apiError(err, 'Could not reset password.')),
   })
 
+  const handleGoogleSignIn = async () => {
+    setErrorMsg('')
+    setInfo('')
+    const cfg = config.data?.firebase
+    if (!cfg) {
+      return setErrorMsg('Firebase Web Config is not enabled on the backend yet.')
+    }
+    setGoogleBusy(true)
+    try {
+      const res = await signInWithGooglePicker(cfg)
+      const { data } = await api.post<{ access_token: string; user: SessionUser }>('/auth/google', {
+        id_token: res.idToken,
+        device_id: getOrCreateDeviceId(),
+        device_label: getDeviceLabel(),
+      })
+      completeSignIn(data.access_token, data.user)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : apiError(err, 'Google Sign-In failed.')
+      if (msg.includes('operation-not-allowed') || msg.includes('CONFIGURATION_NOT_FOUND')) {
+        setErrorMsg('Turn ON Google in Firebase Console → Authentication → Sign-in method → Add new provider → Google.')
+      } else if (msg.includes('disallowed_useragent') || msg.includes('popup-blocked')) {
+        setErrorMsg('Google blocked the in-app popup on this WebView. Use Email/Password, Country Phone SMS OTP, or open SentinelAI in Chrome.')
+      } else {
+        setErrorMsg(msg)
+      }
+    } finally {
+      setGoogleBusy(false)
+    }
+  }
+
+  const handleFingerprintSignIn = async () => {
+    setErrorMsg('')
+    setInfo('')
+    setBioBusy(true)
+    try {
+      const res = await authenticateWithDeviceBiometric('Sign in to SentinelAI', 'Touch your fingerprint sensor to unlock your account')
+      if (!res.ok || !res.biometricToken) {
+        return setErrorMsg(res.error || 'Fingerprint verification failed.')
+      }
+      const { data } = await api.post<{ access_token: string; user: SessionUser }>('/auth/biometric/login', {
+        device_id: res.deviceId,
+        biometric_token: res.biometricToken,
+      })
+      completeSignIn(data.access_token, data.user)
+    } catch (err) {
+      setErrorMsg(apiError(err, 'Fingerprint login could not complete. Sign in once with Password or Google to re-link.'))
+    } finally {
+      setBioBusy(false)
+    }
+  }
+
+  const phoneCheck = formatPhoneWithCountry(countryDial, phoneInput)
+
+  const handleSendPhoneLoginSms = async () => {
+    setErrorMsg('')
+    setInfo('')
+    if (!phoneCheck.valid) return setErrorMsg(phoneCheck.message || 'Enter a valid mobile number.')
+    const cfg = config.data?.firebase
+    if (!cfg) return setErrorMsg('Firebase SMS is unavailable; use "Send Email-Linked OTP" right below.')
+    setBioBusy(true)
+    try {
+      const confirmation = await sendFirebasePhoneSms(cfg, phoneCheck.e164, 'auth-phone-recaptcha')
+      smsConfirmRef.current = confirmation
+      setPhoneInput(phoneCheck.e164)
+      setPhoneOtpStep('sms')
+      setInfo(`SMS OTP sent to ${phoneCheck.e164}. Enter the 6-digit code to sign in directly.`)
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'SMS send failed. Try Email-Linked OTP below.')
+    } finally {
+      setBioBusy(false)
+    }
+  }
+
+  const handleSendPhoneLoginEmailOtp = async () => {
+    setErrorMsg('')
+    setInfo('')
+    if (!phoneCheck.valid) return setErrorMsg(phoneCheck.message || 'Enter a valid mobile number.')
+    try {
+      const { data } = await api.post<{ masked_email?: string; dev_code?: string }>('/auth/phone/login/send-otp', { phone: phoneCheck.e164 })
+      setPhoneOtpStep('email_otp')
+      setInfo(`Sent 6-digit login code to linked email (${data.masked_email || 'your inbox'}).`)
+      if (data.dev_code) setDevCode(data.dev_code)
+    } catch (err) {
+      setErrorMsg(apiError(err, 'Could not find an account linked to this phone number.'))
+    }
+  }
+
+  const handleConfirmPhoneLogin = async () => {
+    setErrorMsg('')
+    if (tryOtpCode.trim().length !== 6) return setErrorMsg('Enter the 6-digit code.')
+    setBioBusy(true)
+    try {
+      if (phoneOtpStep === 'sms' && smsConfirmRef.current) {
+        const cred = await smsConfirmRef.current.confirm(tryOtpCode.trim())
+        const idToken = await cred.user.getIdToken()
+        const { data } = await api.post<{ access_token: string; user: SessionUser }>('/auth/phone/login/firebase', { id_token: idToken })
+        completeSignIn(data.access_token, data.user)
+      } else {
+        const { data } = await api.post<{ access_token: string; user: SessionUser }>('/auth/phone/login/confirm-otp', {
+          phone: phoneCheck.e164,
+          code: tryOtpCode.trim(),
+        })
+        completeSignIn(data.access_token, data.user)
+      }
+    } catch (err) {
+      setErrorMsg(apiError(err, 'Phone OTP verification failed.'))
+    } finally {
+      setBioBusy(false)
+    }
+  }
+
+  const handleTryEmailOtpSend = async () => {
+    setErrorMsg('')
+    if (!email.trim()) return setErrorMsg('Enter your official email address above first.')
+    try {
+      const { data } = await api.post<{ email: string; dev_code?: string }>('/auth/try-email-otp/send', { email: email.trim() })
+      setTryOtpSent(true)
+      setInfo(`Sent 6-digit sign-in OTP to ${data.email}. Enter it below to sign in without a password.`)
+      if (data.dev_code) setDevCode(data.dev_code)
+    } catch (err) {
+      setErrorMsg(apiError(err, 'Could not send email sign-in OTP.'))
+    }
+  }
+
+  const handleTryEmailOtpConfirm = async () => {
+    setErrorMsg('')
+    if (tryOtpCode.trim().length !== 6) return setErrorMsg('Enter the 6-digit email code.')
+    try {
+      const { data } = await api.post<{ access_token: string; user: SessionUser }>('/auth/try-email-otp/confirm', {
+        email: email.trim(),
+        code: tryOtpCode.trim(),
+      })
+      completeSignIn(data.access_token, data.user)
+    } catch (err) {
+      setErrorMsg(apiError(err, 'Incorrect or expired email code.'))
+    }
+  }
+
   const passwordToCheck = mode === 'forgot' ? newPassword : password
   const passwordValid = PASSWORD_CHECKS.every(([, test]) => test(passwordToCheck))
 
@@ -178,6 +339,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
 
   return (
     <main className="grid min-h-screen place-items-center grid-bg p-5">
+      <div id="auth-phone-recaptcha" />
       <div className="glass w-full max-w-md rounded-xl p-7 shadow-glow">
         <div className="flex items-center justify-between">
           <Link to="/"><Logo /></Link>
@@ -243,6 +405,40 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
           <div className="mt-4 flex items-start gap-2 rounded-md border border-coral/40 bg-coral/10 p-3 text-sm text-coral">
             <AlertCircle size={17} className="mt-0.5 shrink-0" />
             <p>{errorMsg}</p>
+          </div>
+        )}
+
+        {(mode === 'login' || mode === 'register') && (
+          <div className="mt-5 space-y-2.5">
+            {config.data?.firebase_google_enabled && (
+              <button
+                type="button"
+                disabled={googleBusy}
+                onClick={() => void handleGoogleSignIn()}
+                className="flex w-full items-center justify-center gap-2.5 rounded-md border border-white/20 bg-white/[.08] py-2.5 text-sm font-semibold text-white hover:bg-white/[.14] disabled:opacity-60"
+              >
+                <Globe2 size={17} className="text-cyan" />
+                {googleBusy ? 'Opening Google Account Picker...' : 'Continue with Google Account'}
+              </button>
+            )}
+            {mode === 'login' && bioReady && (
+              <button
+                type="button"
+                disabled={bioBusy}
+                onClick={() => void handleFingerprintSignIn()}
+                className="flex w-full items-center justify-center gap-2.5 rounded-md border border-lime/45 bg-lime/15 py-2.5 text-sm font-semibold text-lime hover:bg-lime/25 disabled:opacity-60"
+              >
+                <Fingerprint size={18} />
+                {bioBusy ? 'Checking Fingerprint...' : 'Sign in with Fingerprint'}
+              </button>
+            )}
+            {(config.data?.firebase_google_enabled || (mode === 'login' && bioReady)) && (
+              <div className="flex items-center gap-2 pt-1 text-[11px] uppercase tracking-wider text-slate-500">
+                <span className="h-px flex-1 bg-white/10" />
+                <span>or email &amp; password</span>
+                <span className="h-px flex-1 bg-white/10" />
+              </div>
+            )}
           </div>
         )}
 
@@ -343,9 +539,19 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
           )}
 
           {mode === 'login' && (
-            <div className="flex justify-end">
-              <Link to="/forgot-password" className="text-xs font-medium text-cyan hover:underline">
-                Forgot or recreate password?
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setTryWay((prev) => (prev === 'none' ? 'phone' : 'none'))
+                  setErrorMsg('')
+                }}
+                className="font-semibold text-lime hover:underline"
+              >
+                {tryWay === 'none' ? 'Try another way (Phone / Google / OTP)?' : 'Hide other sign-in options'}
+              </button>
+              <Link to="/forgot-password" className="font-medium text-cyan hover:underline">
+                Reset password
               </Link>
             </div>
           )}
@@ -368,6 +574,143 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
             <ArrowRight size={17} />
           </button>
         </form>
+
+        {mode === 'login' && tryWay !== 'none' && (
+          <div className="mt-5 space-y-3 rounded-xl border border-cyan/30 bg-black/35 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-cyan">Try Another Way to Sign In</p>
+              <div className="flex gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTryWay('phone')
+                    setPhoneOtpStep('input')
+                    setTryOtpCode('')
+                  }}
+                  className={`rounded px-2 py-1 font-medium ${tryWay === 'phone' ? 'bg-cyan text-ink' : 'bg-white/10 text-slate-300'}`}
+                >
+                  Country + Phone
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTryWay('email_otp')
+                    setTryOtpSent(false)
+                    setTryOtpCode('')
+                  }}
+                  className={`rounded px-2 py-1 font-medium ${tryWay === 'email_otp' ? 'bg-cyan text-ink' : 'bg-white/10 text-slate-300'}`}
+                >
+                  Email OTP
+                </button>
+              </div>
+            </div>
+
+            {tryWay === 'phone' ? (
+              <div className="space-y-2.5">
+                <p className="text-xs text-slate-400">
+                  Check your country code &amp; mobile number linked to your SentinelAI Google/Email account:
+                </p>
+                <div className="flex gap-2">
+                  <select
+                    value={countryDial}
+                    disabled={phoneOtpStep !== 'input'}
+                    onChange={(e) => setCountryDial(e.target.value)}
+                    className="w-36 shrink-0 rounded-md border border-white/15 bg-ink px-2 py-2 text-xs text-white"
+                  >
+                    {COUNTRIES.map((c) => (
+                      <option key={c.code} value={c.dial}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="tel"
+                    value={phoneInput}
+                    disabled={phoneOtpStep !== 'input'}
+                    onChange={(e) => setPhoneInput(e.target.value)}
+                    placeholder="9876543210"
+                  />
+                </div>
+                {phoneOtpStep === 'input' ? (
+                  <div className="grid gap-2">
+                    {config.data?.firebase_phone_enabled && (
+                      <button
+                        type="button"
+                        disabled={bioBusy || phoneInput.trim().length < 7}
+                        onClick={() => void handleSendPhoneLoginSms()}
+                        className="flex w-full items-center justify-center gap-2 rounded-md bg-lime py-2 text-xs font-bold text-ink disabled:opacity-50"
+                      >
+                        <MessageSquare size={14} /> Send SMS OTP to Phone
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={phoneInput.trim().length < 7}
+                      onClick={() => void handleSendPhoneLoginEmailOtp()}
+                      className="flex w-full items-center justify-center gap-2 rounded-md border border-cyan/40 bg-cyan/15 py-2 text-xs font-semibold text-cyan disabled:opacity-50"
+                    >
+                      <Phone size={14} /> Send OTP to Linked Email
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <input
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="Enter 6-digit OTP"
+                      value={tryOtpCode}
+                      onChange={(e) => setTryOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      className="font-mono tracking-[0.35em]"
+                    />
+                    <button
+                      type="button"
+                      disabled={tryOtpCode.length !== 6 || bioBusy}
+                      onClick={() => void handleConfirmPhoneLogin()}
+                      className="w-full rounded-md bg-lime py-2 text-xs font-bold text-ink disabled:opacity-50"
+                    >
+                      Verify OTP &amp; Sign In
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <p className="text-xs text-slate-400">
+                  Forgot your password? Receive a one-time 6-digit login code in <strong>{email || 'your email inbox'}</strong>.
+                </p>
+                {!tryOtpSent ? (
+                  <button
+                    type="button"
+                    disabled={!email.trim()}
+                    onClick={() => void handleTryEmailOtpSend()}
+                    className="w-full rounded-md bg-cyan py-2 text-xs font-bold text-ink disabled:opacity-50"
+                  >
+                    Send 6-Digit Sign-In OTP to Email
+                  </button>
+                ) : (
+                  <div className="space-y-2">
+                    <input
+                      inputMode="numeric"
+                      maxLength={6}
+                      placeholder="Enter 6-digit Email OTP"
+                      value={tryOtpCode}
+                      onChange={(e) => setTryOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      className="font-mono tracking-[0.35em]"
+                    />
+                    <button
+                      type="button"
+                      disabled={tryOtpCode.length !== 6}
+                      onClick={() => void handleTryEmailOtpConfirm()}
+                      className="w-full rounded-md bg-lime py-2 text-xs font-bold text-ink disabled:opacity-50"
+                    >
+                      Verify Email Code &amp; Sign In
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {mode === 'verify' && (
           <div className="mt-4 text-center">

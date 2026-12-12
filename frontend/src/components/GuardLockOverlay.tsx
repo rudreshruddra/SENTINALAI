@@ -1,9 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Camera, Delete, Lock, ShieldAlert, Video, Volume2, VolumeX } from 'lucide-react'
+import { AlertTriangle, Camera, Delete, Fingerprint, Lock, ShieldAlert, Video, Volume2, VolumeX } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isAlarmActive, notifyDevice, startAlarm, stopAlarm } from '../lib/alarm'
 import { api, apiError } from '../lib/api'
 import { loadPersistentShieldPrefs } from '../lib/backgroundShield'
+import { authenticateWithDeviceBiometric, getDeviceLabel, getLocalBiometricState } from '../lib/biometric'
 
 type UnlockResponse = {
   result: 'owner' | 'granted' | 'denied' | 'duress'
@@ -87,8 +88,49 @@ export function GuardLockOverlay({
   const [attempts, setAttempts] = useState(0)
   const [alarmOn, setAlarmOn] = useState(false)
   const [camActive, setCamActive] = useState(false)
+  const [bioAvailable, setBioAvailable] = useState(false)
+  const [dualLockRequired, setDualLockRequired] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
+
+  useEffect(() => {
+    if (open) {
+      void getLocalBiometricState().then((st) => setBioAvailable(st.hasLocalCredential))
+      const cachedGuard = client.getQueryData<{ biometric_lock_enabled?: boolean }>(['guard'])
+      if (cachedGuard) {
+        setDualLockRequired(Boolean(cachedGuard.biometric_lock_enabled))
+      } else {
+        void api.get<{ biometric_lock_enabled?: boolean }>('/guard')
+          .then(({ data }) => setDualLockRequired(Boolean(data.biometric_lock_enabled)))
+          .catch(() => {})
+      }
+    }
+  }, [open, client])
+
+  const unlockWithFingerprint = async () => {
+    setError('')
+    setBusy(true)
+    try {
+      const bio = await authenticateWithDeviceBiometric('Unlock SentinelAI Guard', 'Touch your fingerprint sensor to unlock as Owner')
+      if (!bio.ok || !bio.biometricToken) {
+        setError(bio.error || 'Fingerprint cancelled.')
+        return
+      }
+      const { data } = await api.post<{ result: 'owner'; actor: string; log_id?: number }>('/guard/unlock-biometric', {
+        device_id: bio.deviceId,
+        biometric_token: bio.biometricToken,
+        device_label: getDeviceLabel(),
+      })
+      stopAlarm()
+      setAlarmOn(false)
+      setAttempts(0)
+      onUnlocked({ actor: data.actor || 'Owner (Fingerprint)', result: 'owner', logId: data.log_id })
+    } catch (err) {
+      setError(apiError(err, 'Fingerprint unlock failed — enter Owner PIN.'))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!open) {
@@ -308,6 +350,21 @@ export function GuardLockOverlay({
         void sendSilentDuressBeacon()
         onUnlocked({ actor: 'Owner', result: 'owner', logId: data.log_id })
       } else if (data.result === 'owner' || data.result === 'granted') {
+        if (data.result === 'owner' && dualLockRequired && bioAvailable) {
+          const bio = await authenticateWithDeviceBiometric(
+            'Dual-Lock Fingerprint Required',
+            'Owner PIN accepted — touch your fingerprint sensor to complete unlock',
+          )
+          if (!bio.ok || !bio.biometricToken) {
+            setError(bio.error || 'Dual-Lock requires your live Fingerprint after Owner PIN.')
+            setBusy(false)
+            return
+          }
+          await api.post('/auth/biometric/verify-action', {
+            device_id: bio.deviceId,
+            biometric_token: bio.biometricToken,
+          })
+        }
         if (data.log_id) {
           const check = await captureUnlockFace(data.log_id)
           if (data.result === 'granted' && (!check.ok || check.unreadable || check.mismatch)) {
@@ -470,6 +527,17 @@ export function GuardLockOverlay({
         >
           {busy ? 'Checking PIN...' : 'Unlock Device'}
         </button>
+
+        {bioAvailable && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void unlockWithFingerprint()}
+            className="mt-2 flex w-full items-center justify-center gap-2 rounded-lg border border-lime/45 bg-lime/15 py-2.5 text-xs font-bold text-lime hover:bg-lime/25 disabled:opacity-50"
+          >
+            <Fingerprint size={16} /> Unlock with Fingerprint
+          </button>
+        )}
 
         {onUnlockAndHandoff && (
           <button

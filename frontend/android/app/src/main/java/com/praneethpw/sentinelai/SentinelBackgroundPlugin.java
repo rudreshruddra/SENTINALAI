@@ -13,14 +13,28 @@ import android.os.BatteryManager;
 import android.os.Build;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyPermanentlyInvalidatedException;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
 import androidx.activity.result.ActivityResult;
+import androidx.annotation.NonNull;
+import androidx.biometric.BiometricManager;
+import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
+import androidx.fragment.app.FragmentActivity;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyStore;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 
 @CapacitorPlugin(name = "SentinelBackground")
 public class SentinelBackgroundPlugin extends Plugin {
@@ -228,5 +242,195 @@ public class SentinelBackgroundPlugin extends Plugin {
             }
         }
         call.resolve(new JSObject().put("ok", true));
+    }
+
+    private static final String BIO_KEY_ALIAS = "sentinelai_biometric_key_v1";
+    private static final String KEY_BIO_CIPHER = "sentinel_bio_cipher";
+    private static final String KEY_BIO_IV = "sentinel_bio_iv";
+
+    private SecretKey getOrCreateBiometricKey(boolean forceRecreate) throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (forceRecreate && ks.containsAlias(BIO_KEY_ALIAS)) {
+            ks.deleteEntry(BIO_KEY_ALIAS);
+        }
+        if (ks.containsAlias(BIO_KEY_ALIAS)) {
+            return (SecretKey) ks.getKey(BIO_KEY_ALIAS, null);
+        }
+        KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        KeyGenParameterSpec.Builder builder = new KeyGenParameterSpec.Builder(
+                BIO_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
+        )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setUserAuthenticationRequired(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            builder.setInvalidatedByBiometricEnrollment(true);
+        }
+        kg.init(builder.build());
+        return kg.generateKey();
+    }
+
+    private void wipeLocalBiometricSecret(Context ctx) {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(BIO_KEY_ALIAS)) {
+                ks.deleteEntry(BIO_KEY_ALIAS);
+            }
+        } catch (Exception ignored) {
+        }
+        ctx.getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_BIO_CIPHER)
+                .remove(KEY_BIO_IV)
+                .apply();
+    }
+
+    @PluginMethod
+    public void checkBiometricSupport(PluginCall call) {
+        Context ctx = getContext();
+        int auth = BiometricManager.from(ctx).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG);
+        boolean available = (auth == BiometricManager.BIOMETRIC_SUCCESS);
+        SharedPreferences prefs = ctx.getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE);
+        boolean enrolledSecret = !prefs.getString(KEY_BIO_CIPHER, "").isEmpty();
+        JSObject ret = new JSObject();
+        ret.put("available", available);
+        ret.put("enrolledSecret", enrolledSecret);
+        ret.put("code", auth);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearBiometricSecret(PluginCall call) {
+        wipeLocalBiometricSecret(getContext());
+        call.resolve(new JSObject().put("ok", true));
+    }
+
+    @PluginMethod
+    public void enrollBiometricSecret(PluginCall call) {
+        String token = call.getString("biometricToken", "");
+        String title = call.getString("title", "Enable Fingerprint Protection");
+        String subtitle = call.getString("subtitle", "Touch your fingerprint sensor to bind SentinelAI to this phone");
+        if (token == null || token.isEmpty()) {
+            call.resolve(new JSObject().put("enrolled", false).put("error", "Missing biometric token"));
+            return;
+        }
+        Activity act = getActivity();
+        if (!(act instanceof FragmentActivity)) {
+            call.resolve(new JSObject().put("enrolled", false).put("error", "Activity unavailable"));
+            return;
+        }
+        Context ctx = getContext();
+        try {
+            SecretKey key = getOrCreateBiometricKey(true);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            BiometricPrompt.CryptoObject crypto = new BiometricPrompt.CryptoObject(cipher);
+            act.runOnUiThread(() -> {
+                BiometricPrompt prompt = new BiometricPrompt(
+                        (FragmentActivity) act,
+                        ContextCompat.getMainExecutor(ctx),
+                        new BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                                try {
+                                    Cipher authed = result.getCryptoObject() != null ? result.getCryptoObject().getCipher() : cipher;
+                                    byte[] encrypted = authed.doFinal(token.getBytes(StandardCharsets.UTF_8));
+                                    byte[] iv = authed.getIV();
+                                    ctx.getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE)
+                                            .edit()
+                                            .putString(KEY_BIO_CIPHER, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                                            .putString(KEY_BIO_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                                            .apply();
+                                    call.resolve(new JSObject().put("enrolled", true));
+                                } catch (Exception ex) {
+                                    call.resolve(new JSObject().put("enrolled", false).put("error", "KeyStore seal failed: " + ex.getMessage()));
+                                }
+                            }
+
+                            @Override
+                            public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                                call.resolve(new JSObject().put("enrolled", false).put("error", errString.toString()));
+                            }
+                        }
+                );
+                BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                        .setTitle(title)
+                        .setSubtitle(subtitle)
+                        .setNegativeButtonText("Cancel")
+                        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                        .build();
+                prompt.authenticate(info, crypto);
+            });
+        } catch (Exception ex) {
+            call.resolve(new JSObject().put("enrolled", false).put("error", ex.getMessage()));
+        }
+    }
+
+    @PluginMethod
+    public void authenticateBiometric(PluginCall call) {
+        String title = call.getString("title", "SentinelAI Fingerprint Verification");
+        String subtitle = call.getString("subtitle", "Touch your fingerprint sensor to verify Owner identity");
+        Activity act = getActivity();
+        Context ctx = getContext();
+        if (!(act instanceof FragmentActivity)) {
+            call.resolve(new JSObject().put("verified", false).put("error", "Activity unavailable"));
+            return;
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE);
+        String cipherB64 = prefs.getString(KEY_BIO_CIPHER, "");
+        String ivB64 = prefs.getString(KEY_BIO_IV, "");
+        if (cipherB64.isEmpty() || ivB64.isEmpty()) {
+            call.resolve(new JSObject().put("verified", false).put("error", "No fingerprint key stored on this phone yet."));
+            return;
+        }
+        try {
+            SecretKey key = getOrCreateBiometricKey(false);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            byte[] iv = Base64.decode(ivB64, Base64.NO_WRAP);
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+            BiometricPrompt.CryptoObject crypto = new BiometricPrompt.CryptoObject(cipher);
+            act.runOnUiThread(() -> {
+                BiometricPrompt prompt = new BiometricPrompt(
+                        (FragmentActivity) act,
+                        ContextCompat.getMainExecutor(ctx),
+                        new BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
+                                try {
+                                    Cipher authed = result.getCryptoObject() != null ? result.getCryptoObject().getCipher() : cipher;
+                                    byte[] raw = authed.doFinal(Base64.decode(cipherB64, Base64.NO_WRAP));
+                                    String decrypted = new String(raw, StandardCharsets.UTF_8);
+                                    call.resolve(new JSObject().put("verified", true).put("biometricToken", decrypted));
+                                } catch (Exception ex) {
+                                    call.resolve(new JSObject().put("verified", false).put("error", "Decrypt failed: " + ex.getMessage()));
+                                }
+                            }
+
+                            @Override
+                            public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                                call.resolve(new JSObject().put("verified", false).put("error", errString.toString()));
+                            }
+                        }
+                );
+                BiometricPrompt.PromptInfo info = new BiometricPrompt.PromptInfo.Builder()
+                        .setTitle(title)
+                        .setSubtitle(subtitle)
+                        .setNegativeButtonText("Use PIN / Password")
+                        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                        .build();
+                prompt.authenticate(info, crypto);
+            });
+        } catch (KeyPermanentlyInvalidatedException kpie) {
+            wipeLocalBiometricSecret(ctx);
+            call.resolve(new JSObject()
+                    .put("verified", false)
+                    .put("invalidated", true)
+                    .put("error", "Device fingerprints changed in Android Settings. Fingerprint lock was reset for security — sign in with Password/Google to re-link."));
+        } catch (Exception ex) {
+            call.resolve(new JSObject().put("verified", false).put("error", ex.getMessage()));
+        }
     }
 }

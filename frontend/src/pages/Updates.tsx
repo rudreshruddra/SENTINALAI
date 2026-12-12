@@ -7,6 +7,11 @@ import { formatLocalDateTime } from '../lib/time'
 
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
   {
+    tag: 'NEW',
+    title: 'Google Account Picker Sign-In, Country Phone Checkup, Hardware Fingerprint Lock & 5-Angle Anti-Spoof Owner Profile',
+    detail: 'Sign in directly with Continue with Google, Phone + Country Code SMS/OTP, or Passwordless "Try Another Way" options; unlock with your real hardware Fingerprint sensor (Android KeyStore / Windows Hello); enroll a 5-Angle + Live Motion Anti-Spoof Owner Face Profile; and teach SentinelAI lighting/angles anytime with "It\'s Me" on Unknown Person folders.',
+  },
+  {
     tag: 'IMPROVED',
     title: 'High-Precision Face Recognition (Full & Half Face), Front/Back Camera Switch & Geotag Stamped Threat Photos',
     detail: 'Upgraded camera resolution to 960x720 with auto-exposure warmup, upright sensor rotation normalization, mirror/angle/half-face tolerance so the Owner does not get false-flagged, added Front/Back/Both camera switching across Face Capture, Settings, Evidence & 24/7 Device Guard, and stamped GPS lat/lon + timestamp + Unknown User/app/device geotag details directly onto captured threat photos.',

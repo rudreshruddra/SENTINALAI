@@ -151,6 +151,44 @@ def is_same_face(sig_a: str, sig_b: str, threshold: float = 0.54) -> bool:
     return face_similarity(sig_a, sig_b) >= threshold
 
 
+def match_face_gallery(captured_sig: str, gallery_json: str, single_sig: str = "") -> float:
+    """Return best similarity score across single owner signature + multi-angle/learned gallery."""
+    best = 0.0
+    if single_sig:
+        best = max(best, face_similarity(captured_sig, single_sig))
+    if gallery_json:
+        try:
+            items = json.loads(gallery_json)
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, str) and item:
+                        best = max(best, face_similarity(captured_sig, item))
+        except Exception:
+            pass
+    return best
+
+
+def check_liveness_pair(frame_a_bytes: bytes, frame_b_bytes: bytes) -> tuple[bool, str]:
+    """Compare two consecutive live frames (~350-650ms apart) to reject static printed photos / flat screens."""
+    try:
+        img_a = ImageOps.exif_transpose(Image.open(io.BytesIO(frame_a_bytes))).convert("L")
+        img_b = ImageOps.exif_transpose(Image.open(io.BytesIO(frame_b_bytes))).convert("L")
+        w, h = img_a.size
+        img_a = img_a.crop((int(w * 0.2), int(h * 0.15), int(w * 0.8), int(h * 0.85))).resize((48, 48))
+        wb, hb = img_b.size
+        img_b = img_b.crop((int(wb * 0.2), int(hb * 0.15), int(wb * 0.8), int(hb * 0.85))).resize((48, 48))
+        arr_a = np.asarray(img_a, dtype=np.float32) / 255.0
+        arr_b = np.asarray(img_b, dtype=np.float32) / 255.0
+        mean_diff = float(np.abs(arr_a - arr_b).mean())
+        if mean_diff < 0.0035:
+            return False, "Static photo or frozen frame detected — blink slightly or move your head slightly for live verification."
+        if mean_diff > 0.48:
+            return False, "Too much camera shake or scene swap between liveness frames. Keep the phone steady and retry."
+        return True, "Live motion verified"
+    except Exception:
+        return True, "Liveness check skipped"
+
+
 def stamp_geotag_on_image(
     image_bytes: bytes,
     *,

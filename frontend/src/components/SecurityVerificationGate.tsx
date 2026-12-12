@@ -2,49 +2,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, CheckCircle2, KeyRound, Mail, MessageSquare, Phone, ShieldCheck } from 'lucide-react'
 import { useRef, useState } from 'react'
 import { api, apiError } from '../lib/api'
+import { COUNTRIES, formatPhoneWithCountry } from '../lib/countries'
+import { type FirebaseConfirmation, type FirebaseWebConfig, sendFirebasePhoneSms } from '../lib/firebaseAuth'
 import { Logo } from './Logo'
 
 type AuthConfigOut = {
   verification_required: boolean
   phone_verification_required?: boolean
   firebase_phone_enabled?: boolean
-  firebase?: {
-    apiKey: string
-    authDomain: string
-    projectId: string
-    appId: string
-  } | null
-}
-
-type FirebaseConfirmation = {
-  confirm: (code: string) => Promise<{ user: { getIdToken: () => Promise<string> } }>
-}
-
-type FirebaseCompatGlobal = {
-  apps: unknown[]
-  initializeApp: (cfg: Record<string, string>) => unknown
-  auth: () => {
-    signInWithPhoneNumber: (phone: string, verifier: unknown) => Promise<FirebaseConfirmation>
-  } & {
-    RecaptchaVerifier?: new (containerId: string, params: Record<string, unknown>) => unknown
-  }
-}
-
-async function loadFirebaseCompat(): Promise<FirebaseCompatGlobal | null> {
-  const w = window as unknown as { firebase?: FirebaseCompatGlobal }
-  if (w.firebase) return w.firebase
-  const loadScript = (src: string) =>
-    new Promise<void>((resolve, reject) => {
-      const s = document.createElement('script')
-      s.src = src
-      s.async = true
-      s.onload = () => resolve()
-      s.onerror = () => reject(new Error('Could not load Firebase SDK'))
-      document.head.appendChild(s)
-    })
-  await loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js')
-  await loadScript('https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js')
-  return (window as unknown as { firebase?: FirebaseCompatGlobal }).firebase ?? null
+  firebase?: FirebaseWebConfig | null
 }
 
 export function SecurityVerificationGate({
@@ -63,6 +29,7 @@ export function SecurityVerificationGate({
   const client = useQueryClient()
   const [emailCode, setEmailCode] = useState('')
   const [emailSent, setEmailSent] = useState(false)
+  const [countryDial, setCountryDial] = useState('+91')
   const [phone, setPhone] = useState(initialPhone)
   const [phoneCode, setPhoneCode] = useState('')
   const [phoneStep, setPhoneStep] = useState<'input' | 'email_otp' | 'sms_otp'>('input')
@@ -101,19 +68,24 @@ export function SecurityVerificationGate({
     onError: (err) => setError(apiError(err, 'Invalid email verification code.')),
   })
 
+  const formattedCheck = formatPhoneWithCountry(countryDial, phone)
+
   const sendPhoneEmailOtp = useMutation({
-    mutationFn: () => api.post<{ phone: string }>('/auth/phone/send-otp', { phone: phone.trim() }),
+    mutationFn: () => {
+      if (!formattedCheck.valid) throw new Error(formattedCheck.message || 'Enter a valid mobile number.')
+      return api.post<{ phone: string }>('/auth/phone/send-otp', { phone: formattedCheck.e164 })
+    },
     onSuccess: ({ data }) => {
       setError('')
-      setPhone(data.phone || phone.trim())
+      setPhone(data.phone || formattedCheck.e164)
       setPhoneStep('email_otp')
       setInfo(`Sent a 6-digit phone-link OTP to your verified email (${email}).`)
     },
-    onError: (err) => setError(apiError(err, 'Could not send phone-link OTP.')),
+    onError: (err) => setError(err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not send phone-link OTP.')),
   })
 
   const confirmPhoneEmailOtp = useMutation({
-    mutationFn: () => api.post('/auth/phone/confirm-otp', { phone: phone.trim(), code: phoneCode.trim() }),
+    mutationFn: () => api.post('/auth/phone/confirm-otp', { phone: formattedCheck.e164, code: phoneCode.trim() }),
     onSuccess: async () => {
       setError('')
       setInfo('Phone number verified and linked to your email!')
@@ -130,18 +102,14 @@ export function SecurityVerificationGate({
       setError('Firebase SMS is not configured yet on the server — use "Verify via Email OTP" below.')
       return
     }
-    const clean = phone.trim().replace(/[\s\-().]/g, '')
-    const formatted = clean.startsWith('+') ? clean : clean.length === 10 ? `+91${clean}` : `+${clean}`
+    if (!formattedCheck.valid) {
+      setError(formattedCheck.message || 'Enter a valid mobile number.')
+      return
+    }
+    const formatted = formattedCheck.e164
     setSmsBusy(true)
     try {
-      const fb = await loadFirebaseCompat()
-      if (!fb) throw new Error('Could not initialize Firebase SMS SDK.')
-      if (!fb.apps.length) {
-        fb.initializeApp(cfg)
-      }
-      const RecaptchaClass = (fb.auth as unknown as { RecaptchaVerifier: new (id: string, p: Record<string, unknown>) => unknown }).RecaptchaVerifier
-      const verifier = new RecaptchaClass('sentinel-recaptcha-box', { size: 'invisible' })
-      const confirmation = await fb.auth().signInWithPhoneNumber(formatted, verifier)
+      const confirmation = await sendFirebasePhoneSms(cfg, formatted, 'sentinel-recaptcha-box')
       smsConfirmRef.current = confirmation
       setPhone(formatted)
       setPhoneStep('sms_otp')
@@ -264,13 +232,27 @@ export function SecurityVerificationGate({
             <p className="text-xs font-semibold uppercase tracking-wider text-cyan">
               Step 2 · Link &amp; Verify Phone Number with {email}
             </p>
-            <input
-              type="tel"
-              value={phone}
-              disabled={phoneStep !== 'input'}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="+91 9876543210 (10-digit or +country code)"
-            />
+            <div className="flex gap-2">
+              <select
+                value={countryDial}
+                disabled={phoneStep !== 'input'}
+                onChange={(e) => setCountryDial(e.target.value)}
+                className="w-40 shrink-0 rounded-md border border-white/15 bg-ink px-2.5 py-2 text-xs text-white"
+              >
+                {COUNTRIES.map((c) => (
+                  <option key={c.code} value={c.dial}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="tel"
+                value={phone}
+                disabled={phoneStep !== 'input'}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="9876543210"
+              />
+            </div>
 
             {phoneStep === 'input' ? (
               <div className="space-y-2">

@@ -58,6 +58,7 @@ class GuardSettings(Base):
     duress_pin_hash: Mapped[str] = mapped_column(String(255), default="")
     owner_face_path: Mapped[str] = mapped_column(String(255), default="")
     screen_record_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    biometric_lock_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     failed_streak: Mapped[int] = mapped_column(Integer, default=0)
     last_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -156,6 +157,8 @@ class UserProfile(Base):
     location_label: Mapped[str] = mapped_column(String(120), default="")
     avatar_path: Mapped[str] = mapped_column(String(255), default="")
     face_signature: Mapped[str] = mapped_column(Text, default="")
+    face_signatures_json: Mapped[str] = mapped_column(Text, default="[]")
+    trusted_device_id: Mapped[str] = mapped_column(String(128), default="")
     emergency_mode: Mapped[bool] = mapped_column(Boolean, default=False)
 
 class NotificationPreference(Base):
@@ -218,3 +221,17 @@ class LiveLocationState(Base):
     accuracy_meters: Mapped[int] = mapped_column(Integer, default=0)
     outside_zones: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class UserBiometricCredential(Base):
+    """Hardware-bound fingerprint / passkey credentials for seamless sign-in and Dual-Lock owner control."""
+    __tablename__ = "user_biometric_credentials"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    device_id: Mapped[str] = mapped_column(String(128), index=True)
+    device_label: Mapped[str] = mapped_column(String(120), default="")
+    kind: Mapped[str] = mapped_column(String(32), default="android_keystore")
+    credential_id: Mapped[str] = mapped_column(String(255), default="")
+    secret_hash: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)

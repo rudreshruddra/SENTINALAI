@@ -1,5 +1,6 @@
 import logging
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 import httpx
 from email_validator import EmailNotValidError, validate_email
@@ -11,7 +12,7 @@ from app.core.config import get_settings
 from app.core.security import (create_token, current_user, enforce_password_policy, generate_code, hash_password,
                                verify_password)
 from app.database import get_db
-from app.models import EmailCode, NotificationPreference, User, UserProfile
+from app.models import EmailCode, GuardSettings, NotificationPreference, User, UserBiometricCredential, UserProfile
 from app.services.email import alert_email, code_email, send_email
 
 logger = logging.getLogger(__name__)
@@ -161,6 +162,8 @@ def auth_config():
         "phone_verification_required": settings.verification_required,
         "email_delivery": "smtp" if settings.smtp_configured else "outbox",
         "firebase_phone_enabled": firebase_ready,
+        "firebase_google_enabled": firebase_ready,
+        "biometric_enabled": True,
         "firebase": {
             "apiKey": settings.firebase_api_key,
             "authDomain": settings.firebase_auth_domain,
@@ -394,3 +397,304 @@ def verify_phone_with_firebase(body: FirebasePhoneIn, background: BackgroundTask
     )
     background.add_task(send_email, user.email, "Phone number SMS verified", html_body, text_body)
     return {"ok": True, "user": user_payload(user)}
+
+
+class GoogleSignInIn(BaseModel):
+    id_token: str = Field(min_length=20, max_length=12000)
+    device_id: str = Field(default="", max_length=128)
+    device_label: str = Field(default="", max_length=120)
+
+
+class PhoneLoginSendIn(BaseModel):
+    phone: str = Field(min_length=7, max_length=32)
+
+
+class PhoneLoginConfirmIn(BaseModel):
+    phone: str = Field(min_length=7, max_length=32)
+    code: str = Field(min_length=6, max_length=6)
+
+
+class PhoneLoginFirebaseIn(BaseModel):
+    id_token: str = Field(min_length=20, max_length=12000)
+
+
+class BiometricRegisterIn(BaseModel):
+    device_id: str = Field(min_length=6, max_length=128)
+    device_label: str = Field(default="Trusted Device", max_length=120)
+    kind: str = Field(default="android_keystore", max_length=32)
+    credential_id: str = Field(default="", max_length=255)
+
+
+class BiometricLoginIn(BaseModel):
+    device_id: str = Field(min_length=6, max_length=128)
+    biometric_token: str = Field(min_length=12, max_length=256)
+    credential_id: str = Field(default="", max_length=255)
+
+
+def _record_trusted_device_login(db: Session, user: User, device_id: str, device_label: str, method: str, background: BackgroundTasks) -> None:
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if not profile:
+        profile = UserProfile(user_id=user.id)
+        db.add(profile)
+        db.commit()
+        db.refresh(profile)
+    if device_id and not profile.trusted_device_id:
+        profile.trusted_device_id = device_id[:128]
+        db.commit()
+    elif device_id and profile.trusted_device_id and profile.trusted_device_id != device_id:
+        html_body, text_body = alert_email(
+            "New device signed into SentinelAI",
+            [
+                f"Hi {user.full_name}, your SentinelAI account was accessed from a new device ({device_label or 'Unknown device'}) using {method}.",
+                "If this was not you, tap Sign out all devices in Settings immediately.",
+            ],
+        )
+        background.add_task(send_email, user.email, "New device sign-in alert", html_body, text_body)
+
+
+@router.post("/google")
+def sign_in_with_google(body: GoogleSignInIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    settings = get_settings()
+    if not settings.firebase_api_key:
+        raise HTTPException(400, "Firebase Google Sign-In is not configured on the server.")
+    try:
+        resp = httpx.post(
+            f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={settings.firebase_api_key}",
+            json={"idToken": body.id_token},
+            timeout=15.0,
+        )
+        data = resp.json()
+        users_list = data.get("users") or []
+        fb_user = users_list[0] if users_list else {}
+    except Exception:
+        fb_user = {}
+    email_raw = (fb_user.get("email") or "").strip().lower()
+    if not email_raw:
+        raise HTTPException(401, "Google sign-in could not be verified. Check Firebase Google Sign-In provider and retry.")
+    email = normalise_email(email_raw, strict=False)
+    display_name = (fb_user.get("displayName") or email.split("@", 1)[0]).strip()[:120]
+    user = find_user(db, email)
+    if user:
+        if not user.is_active:
+            raise HTTPException(403, "This account has been suspended by an administrator.")
+        user.email_verified = True
+        user.failed_logins = 0
+        user.locked_until = None
+        user.last_login_at = now()
+        db.commit()
+        db.refresh(user)
+    else:
+        is_first_user = db.scalar(select(func.count(User.id))) == 0
+        is_admin = email in settings.admin_email_list or (is_first_user and not settings.admin_email_list)
+        random_pw = secrets.token_urlsafe(24) + "A1!"
+        user = User(
+            email=email,
+            full_name=display_name or "Guardian User",
+            password_hash=hash_password(random_pw),
+            is_admin=is_admin,
+            email_verified=True,
+            is_active=True,
+            failed_logins=0,
+            token_version=0,
+            last_login_at=now(),
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+        seed_workspace(db, user)
+        html_body, text_body = alert_email(
+            "Welcome to SentinelAI (Google Sign-In)",
+            [f"Hi {user.full_name}, your SentinelAI account is ready and linked to your verified Google account ({email})."],
+        )
+        background.add_task(send_email, user.email, "Welcome to SentinelAI", html_body, text_body)
+    _record_trusted_device_login(db, user, body.device_id, body.device_label, "Google Account Picker", background)
+    return token_response(user)
+
+
+@router.post("/phone/login/firebase")
+def login_with_firebase_phone(body: PhoneLoginFirebaseIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    settings = get_settings()
+    if not settings.firebase_api_key:
+        raise HTTPException(400, "Firebase Phone SMS is not configured on the server.")
+    try:
+        resp = httpx.post(
+            f"https://identitytoolkit.googleapis.com/v1/accounts:lookup?key={settings.firebase_api_key}",
+            json={"idToken": body.id_token},
+            timeout=15.0,
+        )
+        data = resp.json()
+        users_list = data.get("users") or []
+        phone_number = users_list[0].get("phoneNumber") if users_list else ""
+    except Exception:
+        phone_number = ""
+    if not phone_number:
+        raise HTTPException(401, "Could not verify phone SMS token.")
+    norm = normalise_phone(phone_number)
+    user = db.scalar(select(User).where(User.phone_verified == True, User.verified_phone == norm))  # noqa: E712
+    if not user:
+        raise HTTPException(404, f"No verified SentinelAI account is linked to {norm}. Sign in with Google or Email first, then link this number.")
+    if not user.is_active:
+        raise HTTPException(403, "This account has been suspended by an administrator.")
+    user.last_login_at = now()
+    db.commit()
+    db.refresh(user)
+    return token_response(user)
+
+
+@router.post("/phone/login/send-otp")
+def send_phone_login_otp(body: PhoneLoginSendIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    norm = normalise_phone(body.phone)
+    user = db.scalar(select(User).where(User.phone_verified == True, User.verified_phone == norm))  # noqa: E712
+    if not user:
+        raise HTTPException(404, f"No SentinelAI account is linked to {norm}. Sign in with Email or Google first.")
+    if not user.is_active:
+        raise HTTPException(403, "This account has been suspended.")
+    masked_email = user.email[:2] + "***@" + user.email.split("@", 1)[1] if "@" in user.email else user.email
+    return {"ok": True, "phone": norm, "masked_email": masked_email, **issue_code(db, user, "phone", background)}
+
+
+@router.post("/phone/login/confirm-otp")
+def confirm_phone_login_otp(body: PhoneLoginConfirmIn, db: Session = Depends(get_db)):
+    norm = normalise_phone(body.phone)
+    user = db.scalar(select(User).where(User.phone_verified == True, User.verified_phone == norm))  # noqa: E712
+    if not user:
+        raise HTTPException(404, "No verified SentinelAI account matches that phone number.")
+    if not user.is_active:
+        raise HTTPException(403, "This account has been suspended.")
+    consume_code(db, user, "phone", body.code)
+    user.last_login_at = now()
+    db.commit()
+    db.refresh(user)
+    return token_response(user)
+
+
+@router.post("/try-email-otp/send")
+def send_try_email_login_otp(body: EmailIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    user = find_user(db, normalise_email(body.email, strict=False))
+    if not user:
+        raise HTTPException(404, "No SentinelAI account found for this email.")
+    if not user.is_active:
+        raise HTTPException(403, "This account has been suspended.")
+    return {"ok": True, "email": user.email, **issue_code(db, user, "verify", background)}
+
+
+@router.post("/try-email-otp/confirm")
+def confirm_try_email_login_otp(body: VerifyIn, db: Session = Depends(get_db)):
+    user = find_user(db, normalise_email(body.email, strict=False))
+    if not user:
+        raise HTTPException(404, "No SentinelAI account found for this email.")
+    if not user.is_active:
+        raise HTTPException(403, "This account has been suspended.")
+    consume_code(db, user, "verify", body.code)
+    user.email_verified = True
+    user.failed_logins = 0
+    user.locked_until = None
+    user.last_login_at = now()
+    db.commit()
+    db.refresh(user)
+    return token_response(user)
+
+
+@router.get("/biometric/status")
+def biometric_status(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    creds = db.scalars(select(UserBiometricCredential).where(UserBiometricCredential.user_id == user.id)).all()
+    guard = db.scalar(select(GuardSettings).where(GuardSettings.user_id == user.id))
+    return {
+        "enrolled_devices": len(creds),
+        "devices": [{"id": c.id, "device_id": c.device_id, "device_label": c.device_label, "kind": c.kind, "last_used_at": c.last_used_at} for c in creds],
+        "biometric_lock_enabled": bool(guard.biometric_lock_enabled) if guard else False,
+    }
+
+
+@router.post("/biometric/register")
+def biometric_register(body: BiometricRegisterIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    raw_secret = secrets.token_urlsafe(32)
+    cred_id = body.credential_id or f"bio-{user.id}-{secrets.token_hex(8)}"
+    existing = db.scalar(
+        select(UserBiometricCredential).where(
+            UserBiometricCredential.user_id == user.id,
+            UserBiometricCredential.device_id == body.device_id,
+        )
+    )
+    if existing:
+        existing.secret_hash = hash_password(raw_secret)
+        existing.device_label = body.device_label
+        existing.kind = body.kind
+        existing.credential_id = cred_id
+        existing.last_used_at = now()
+    else:
+        db.add(UserBiometricCredential(
+            user_id=user.id,
+            device_id=body.device_id,
+            device_label=body.device_label,
+            kind=body.kind,
+            credential_id=cred_id,
+            secret_hash=hash_password(raw_secret),
+            last_used_at=now(),
+        ))
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if profile and not profile.trusted_device_id:
+        profile.trusted_device_id = body.device_id[:128]
+    db.commit()
+    html_body, text_body = alert_email(
+        "Fingerprint Sign-In Enabled",
+        [f"Hi {user.full_name}, hardware fingerprint sign-in was registered on {body.device_label}."],
+    )
+    background.add_task(send_email, user.email, "Fingerprint Sign-In Enabled", html_body, text_body)
+    return {"ok": True, "credential_id": cred_id, "biometric_token": raw_secret}
+
+
+@router.post("/biometric/login")
+def biometric_login(body: BiometricLoginIn, db: Session = Depends(get_db)):
+    creds = db.scalars(
+        select(UserBiometricCredential).where(UserBiometricCredential.device_id == body.device_id)
+    ).all()
+    matched: UserBiometricCredential | None = None
+    for c in creds:
+        if body.credential_id and c.credential_id != body.credential_id:
+            continue
+        if verify_password(body.biometric_token, c.secret_hash):
+            matched = c
+            break
+    if not matched:
+        raise HTTPException(401, "Fingerprint credential was revoked or invalid on this device. Sign in with password or Google once to re-link.")
+    user = db.get(User, matched.user_id)
+    if not user or not user.is_active:
+        raise HTTPException(403, "This account is not active.")
+    matched.last_used_at = now()
+    user.last_login_at = now()
+    db.commit()
+    db.refresh(user)
+    return token_response(user)
+
+
+@router.post("/biometric/verify-action")
+def biometric_verify_action(body: BiometricLoginIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    cred = db.scalar(
+        select(UserBiometricCredential).where(
+            UserBiometricCredential.user_id == user.id,
+            UserBiometricCredential.device_id == body.device_id,
+        )
+    )
+    if not cred or not verify_password(body.biometric_token, cred.secret_hash):
+        raise HTTPException(401, "Fingerprint verification failed for this account.")
+    cred.last_used_at = now()
+    db.commit()
+    return {"ok": True, "verified": True}
+
+
+@router.delete("/biometric")
+def biometric_revoke(device_id: str | None = None, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(UserBiometricCredential).where(UserBiometricCredential.user_id == user.id)).all()
+    removed = 0
+    for row in rows:
+        if device_id and row.device_id != device_id:
+            continue
+        db.delete(row)
+        removed += 1
+    if not device_id or removed == len(rows):
+        guard = db.scalar(select(GuardSettings).where(GuardSettings.user_id == user.id))
+        if guard:
+            guard.biometric_lock_enabled = False
+    db.commit()
+    return {"ok": True, "removed": removed}

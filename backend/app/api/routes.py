@@ -55,13 +55,22 @@ async def upload_avatar(file: UploadFile = File(...), user: User = Depends(curre
     if len(content) > 5_000_000: raise HTTPException(413, "Image must be smaller than 5 MB")
     extension = {"image/jpeg":"jpg", "image/png":"png", "image/webp":"webp"}[file.content_type]
     filename = f"{user.id}-{uuid4().hex}.{extension}"; (UPLOAD_DIR / filename).write_bytes(content)
+    sig = compute_face_signature(content)
     profile = profile_for(db, user)
     profile.avatar_path = f"/uploads/{filename}"
-    profile.face_signature = compute_face_signature(content)
+    profile.face_signature = sig
+    try:
+        items = json.loads(profile.face_signatures_json or "[]")
+        if not isinstance(items, list):
+            items = []
+    except Exception:
+        items = []
+    items = ([sig] + [s for s in items if isinstance(s, str) and s and s != sig])[:8]
+    profile.face_signatures_json = json.dumps(items)
     guard = db.scalar(select(GuardSettings).where(GuardSettings.user_id == user.id))
     if guard:
         guard.owner_face_path = profile.avatar_path
-    db.commit(); return {"avatar_path": profile.avatar_path}
+    db.commit(); return {"avatar_path": profile.avatar_path, "enrolled_angles_count": len(items)}
 def compute_account_score(db: Session, user_id: int) -> tuple[int, list[Device], int]:
     devices = list(db.scalars(select(Device).where(Device.user_id == user_id)).all())
     if not devices:
