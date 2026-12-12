@@ -153,6 +153,7 @@ export function EvidenceMap() {
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
   const [capturing, setCapturing] = useState<'photo' | 'video' | null>(null)
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user')
   const [savingAnchor, setSavingAnchor] = useState(false)
   const [anchorLabelInput, setAnchorLabelInput] = useState('')
   const [selectedCoords, setSelectedCoords] = useState<{ lat: number; lon: number; label: string } | null>(null)
@@ -191,7 +192,7 @@ export function EvidenceMap() {
     try {
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 720 } },
+          video: { facingMode: { ideal: cameraFacing }, width: { ideal: 960 }, height: { ideal: 960 } },
           audio: false,
         })
       } catch {
@@ -699,6 +700,15 @@ export function EvidenceMap() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={capturing !== null}
+              onClick={() => setCameraFacing((f) => (f === 'user' ? 'environment' : 'user'))}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-white/10 disabled:opacity-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5 text-cyan" />
+              Camera: {cameraFacing === 'user' ? 'Front' : 'Back'}
+            </button>
             <button
               type="button"
               disabled={capturing !== null}

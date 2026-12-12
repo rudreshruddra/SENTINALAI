@@ -14,7 +14,7 @@ from app.core.config import BACKEND_DIR, get_settings
 from app.core.security import current_user, hash_password, verify_password
 from app.database import get_db
 from app.models import AccessGrant, AccessLog, Geofence, GuardSettings, IntrusionIncident, TrustedContact, UnknownPerson, User, UserProfile
-from app.services.face import check_face_readability, compute_face_signature, face_similarity, is_same_face
+from app.services.face import check_face_readability, compute_face_signature, face_similarity, is_same_face, stamp_geotag_on_image
 from app.services.notify import record_event
 
 router = APIRouter(prefix="/guard", tags=["Device Guard"])
@@ -137,16 +137,29 @@ def incident_payload(item: IntrusionIncident) -> dict:
             "reviewed": item.reviewed, "created_at": item.created_at}
 
 
+def _best_gps_for_user(db: Session, user: User, lat: str, lon: str) -> tuple[str, str]:
+    if lat and lon:
+        return lat[:32], lon[:32]
+    from app.models import LiveLocationState
+    live = db.scalar(select(LiveLocationState).where(LiveLocationState.user_id == user.id))
+    if live and live.latitude and live.longitude:
+        return str(live.latitude)[:32], str(live.longitude)[:32]
+    guard = guard_for(db, user)
+    if guard.anchor_lat and guard.anchor_lon:
+        return str(guard.anchor_lat)[:32], str(guard.anchor_lon)[:32]
+    return "", ""
+
+
 def _authorized_face_match(db: Session, user: User, captured_sig: str) -> str | None:
     """Returns 'Owner' or the authorised AccessGrant actor name if the face matches an allowed user."""
     if not captured_sig:
         return None
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
     owner_sig = (profile.face_signature if profile else "") or ""
-    if owner_sig and (is_same_face(captured_sig, owner_sig) or face_similarity(captured_sig, owner_sig) >= 0.45):
+    if owner_sig and (is_same_face(captured_sig, owner_sig) or face_similarity(captured_sig, owner_sig) >= 0.42):
         return "Owner"
     for grant in active_grants(db, user):
-        if grant.face_signature and (is_same_face(captured_sig, grant.face_signature) or face_similarity(captured_sig, grant.face_signature) >= 0.48):
+        if grant.face_signature and (is_same_face(captured_sig, grant.face_signature) or face_similarity(captured_sig, grant.face_signature) >= 0.45):
             return grant.name
     return None
 
@@ -870,11 +883,22 @@ async def upload_incident(background: BackgroundTasks, file: UploadFile = File(.
     if len(data) > MAX_EVIDENCE_BYTES: raise HTTPException(413, "Evidence file is too large.")
     folder = Path(get_settings().evidence_dir); folder.mkdir(parents=True, exist_ok=True)
     filename = f"{user.id}-{uuid4().hex}.{EVIDENCE_TYPES[content_type]}"
-    (folder / filename).write_bytes(data)
+    latitude, longitude = _best_gps_for_user(db, user, latitude, longitude)
     person = match_or_create_unknown_person(db, user, data, filename) if kind == "photo" else None
+    bytes_to_save = data
+    if kind == "photo" and content_type in {"image/jpeg", "image/png", "image/webp"}:
+        bytes_to_save = stamp_geotag_on_image(
+            data,
+            subject_label=person.label if person else "Intruder Evidence",
+            app_name="Pin / Manual Capture",
+            device_label=device_label or "Protected Device",
+            latitude=latitude,
+            longitude=longitude,
+        )
+    (folder / filename).write_bytes(bytes_to_save)
     incident = IntrusionIncident(user_id=user.id, unknown_person_id=person.id if person else None, kind=kind, attempts=attempts,
-                                 evidence_file=filename, content_type=content_type, device_label=device_label[:160],
-                                 latitude=latitude[:32], longitude=longitude[:32], alarm_triggered=alarm)
+                                 evidence_file=filename, content_type="image/jpeg" if kind == "photo" else content_type,
+                                 device_label=device_label[:160], latitude=latitude[:32], longitude=longitude[:32], alarm_triggered=alarm)
     db.add(incident); db.commit(); db.refresh(incident)
     guard = guard_for(db, user)
     what = "photo" if kind == "photo" else "short video"
@@ -958,10 +982,20 @@ async def upload_log_face(
                 actions.append({"at": now().isoformat(), "page": "Owner Face Security", "action": f"NON-OWNER FACE DETECTED ON OWNER PIN ({pct}% match) — photo & GPS saved"})
                 log.actions_json = json.dumps(actions)
                 guard = guard_for(db, user)
+                latitude, longitude = _best_gps_for_user(db, user, latitude, longitude)
                 person = match_or_create_unknown_person(db, user, data, filename)
+                stamped_owner = stamp_geotag_on_image(
+                    data,
+                    subject_label=f"{person.label} (Used Owner PIN)",
+                    app_name="SentinelAI",
+                    device_label=log.device_label or "Device",
+                    latitude=latitude,
+                    longitude=longitude,
+                )
+                (folder / filename).write_bytes(stamped_owner)
                 owner_inc = IntrusionIncident(
                     user_id=user.id, unknown_person_id=person.id, kind="photo", app_name="SentinelAI", attempts=0,
-                    evidence_file=filename, content_type=content_type,
+                    evidence_file=filename, content_type="image/jpeg",
                     device_label=f"{person.label} used Owner PIN ({pct}% match) · {log.device_label or 'Device'}"[:160],
                     latitude=latitude[:32], longitude=longitude[:32],
                     alarm_triggered=False,
@@ -1168,18 +1202,31 @@ async def record_device_monitor_snapshot(
     if not content or len(content) > MAX_EVIDENCE_BYTES:
         raise HTTPException(400, "Invalid snapshot image")
 
+    readable, read_reason = check_face_readability(content)
+    if not readable:
+        # Ignore pitch-dark pocket / covered camera frames instead of raising false unknown-user threats
+        return {"ok": True, "unreadable": True, "reason": read_reason, "is_owner": False, "is_non_owner": False, "saved_threat": False}
+
     captured_sig = compute_face_signature(content)
     authorized_actor = _authorized_face_match(db, user, captured_sig)
     if authorized_actor:
         return {"ok": True, "is_owner": True, "is_non_owner": False, "authorized_actor": authorized_actor, "saved_threat": False}
 
-    # Non-owner face detected! Match or create Unknown User 1..N folder
+    # Non-owner face detected! Match or create Unknown User 1..N folder and stamp geotag details onto the JPEG
+    latitude, longitude = _best_gps_for_user(db, user, latitude, longitude)
     ev_dir = Path(get_settings().evidence_dir)
     ev_dir.mkdir(parents=True, exist_ok=True)
     fname = f"monitor-{user.id}-{uuid4().hex[:10]}.jpg"
-    (ev_dir / fname).write_bytes(content)
-
     person = match_or_create_unknown_person(db, user, content, fname)
+    stamped = stamp_geotag_on_image(
+        content,
+        subject_label=person.label,
+        app_name=app_name,
+        device_label=device_label,
+        latitude=latitude,
+        longitude=longitude,
+    )
+    (ev_dir / fname).write_bytes(stamped)
 
     inc = IntrusionIncident(
         user_id=user.id,

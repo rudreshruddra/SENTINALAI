@@ -7,6 +7,11 @@ import { formatLocalDateTime } from '../lib/time'
 
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
   {
+    tag: 'IMPROVED',
+    title: 'High-Precision Face Recognition (Full & Half Face), Front/Back Camera Switch & Geotag Stamped Threat Photos',
+    detail: 'Upgraded camera resolution to 960x720 with auto-exposure warmup, upright sensor rotation normalization, mirror/angle/half-face tolerance so the Owner does not get false-flagged, added Front/Back/Both camera switching across Face Capture, Settings, Evidence & 24/7 Device Guard, and stamped GPS lat/lon + timestamp + Unknown User/app/device geotag details directly onto captured threat photos.',
+  },
+  {
     tag: 'NEW',
     title: 'Post-Login Email & Phone Number Verification Gate (All Accounts)',
     detail: 'Even already-existing accounts are now asked right after logging in to verify and link both their Official Email (6-digit OTP) and Phone Number (Firebase SMS OTP or Email-Linked OTP) before entering the workspace, and live camera detection starts strictly after Owner setup is completed.',

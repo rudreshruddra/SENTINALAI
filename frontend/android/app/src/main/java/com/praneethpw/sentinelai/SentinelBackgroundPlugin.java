@@ -34,6 +34,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         boolean autoGpsIntruder = call.getBoolean("autoGpsOnIntruder", prefs.getBoolean(SentinelGuardService.KEY_AUTO_GPS_INTRUDER, true));
         boolean liveAppMonitor = call.getBoolean("liveAppMonitor", prefs.getBoolean(SentinelGuardService.KEY_LIVE_APP_MONITOR, true));
         boolean screenRecordEnabled = call.getBoolean("screenRecordEnabled", prefs.getBoolean(SentinelGuardService.KEY_SCREEN_RECORD_ENABLED, false));
+        String monitorCamera = call.getString("monitorCamera", prefs.getString(SentinelGuardService.KEY_MONITOR_CAMERA, "front"));
         String apiBase = call.getString("apiBase", prefs.getString(SentinelGuardService.KEY_API_BASE, ""));
         String token = call.getString("token", prefs.getString(SentinelGuardService.KEY_TOKEN, ""));
 
@@ -43,6 +44,7 @@ public class SentinelBackgroundPlugin extends Plugin {
                 .putBoolean(SentinelGuardService.KEY_AUTO_GPS_INTRUDER, autoGpsIntruder)
                 .putBoolean(SentinelGuardService.KEY_LIVE_APP_MONITOR, liveAppMonitor)
                 .putBoolean(SentinelGuardService.KEY_SCREEN_RECORD_ENABLED, screenRecordEnabled)
+                .putString(SentinelGuardService.KEY_MONITOR_CAMERA, monitorCamera != null ? monitorCamera : "front")
                 .putString(SentinelGuardService.KEY_API_BASE, apiBase != null ? apiBase : "")
                 .putString(SentinelGuardService.KEY_TOKEN, token != null ? token : "")
                 .apply();
@@ -71,6 +73,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("autoGpsOnIntruder", autoGpsIntruder);
         ret.put("liveAppMonitor", liveAppMonitor);
         ret.put("screenRecordEnabled", screenRecordEnabled);
+        ret.put("monitorCamera", monitorCamera != null ? monitorCamera : "front");
         ret.put("screenCaptureActive", SentinelGuardService.activeProjection != null || SentinelGuardService.projectionResultData != null);
         ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
         ret.put("usbDebugConnected", isUsbDebugConnected(ctx));
@@ -95,6 +98,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("autoGpsOnIntruder", prefs.getBoolean(SentinelGuardService.KEY_AUTO_GPS_INTRUDER, true));
         ret.put("liveAppMonitor", prefs.getBoolean(SentinelGuardService.KEY_LIVE_APP_MONITOR, true));
         ret.put("screenRecordEnabled", prefs.getBoolean(SentinelGuardService.KEY_SCREEN_RECORD_ENABLED, false));
+        ret.put("monitorCamera", prefs.getString(SentinelGuardService.KEY_MONITOR_CAMERA, "front"));
         ret.put("screenCaptureActive", SentinelGuardService.activeProjection != null || SentinelGuardService.projectionResultData != null);
         ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
         ret.put("usbDebugConnected", isUsbDebugConnected(ctx));

@@ -950,7 +950,7 @@ export function DeviceGuard() {
                 <span>
                   <strong className="text-cyan">Live Device Monitor (1-Min Face Check + Apps Used)</strong>
                   <span className="block text-[11px] text-slate-400">
-                    Continuously checks front camera every ~45–60s when unlocked (both inside SentinelAI and across all apps) and automatically groups repeat intruders into Unknown User 1..N folders.
+                    Continuously checks camera every ~45–60s when unlocked (both inside SentinelAI and across all apps) and automatically groups repeat intruders into Unknown User 1..N folders with geotag details.
                   </span>
                 </span>
                 <input
@@ -960,6 +960,26 @@ export function DeviceGuard() {
                   onChange={(e) => void updatePersistentShield({ liveAppMonitor: e.target.checked })}
                 />
               </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
+                <span>
+                  <strong className="text-white">Monitor Camera Lens</strong>
+                  <span className="block text-[11px] text-slate-400">
+                    Switch between Front (Selfie), Back (Rear), or alternating Front + Back background captures.
+                  </span>
+                </span>
+                <select
+                  aria-label="Monitor Camera Lens"
+                  value={shieldPrefs.monitorCamera}
+                  onChange={(e) =>
+                    void updatePersistentShield({ monitorCamera: e.target.value as 'front' | 'back' | 'both' })
+                  }
+                  className="rounded-md border border-white/15 bg-ink px-2.5 py-1.5 text-xs text-cyan"
+                >
+                  <option value="front">Front Camera (Selfie)</option>
+                  <option value="back">Back Camera (Rear)</option>
+                  <option value="both">Both (Front + Back)</option>
+                </select>
+              </div>
               <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
                 <span>
                   <strong className="text-amber-300">Non-Owner Screen Recording (Saved in Folder → Videos)</strong>

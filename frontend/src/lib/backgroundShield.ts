@@ -8,6 +8,7 @@ type SentinelBackgroundNative = {
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
     screenRecordEnabled?: boolean
+    monitorCamera?: 'front' | 'back' | 'both'
     apiBase: string
     token: string
   }): Promise<{
@@ -17,6 +18,7 @@ type SentinelBackgroundNative = {
     liveAppMonitor: boolean
     screenRecordEnabled?: boolean
     screenCaptureActive?: boolean
+    monitorCamera?: string
     hasUsageAccess: boolean
     usbDebugConnected?: boolean
     running: boolean
@@ -28,6 +30,7 @@ type SentinelBackgroundNative = {
     liveAppMonitor: boolean
     screenRecordEnabled?: boolean
     screenCaptureActive?: boolean
+    monitorCamera?: string
     hasUsageAccess: boolean
     usbDebugConnected?: boolean
     running: boolean
@@ -49,6 +52,7 @@ export type PersistentShieldPrefs = {
   autoGpsOnIntruder: boolean
   liveAppMonitor: boolean
   screenRecordEnabled: boolean
+  monitorCamera: 'front' | 'back' | 'both'
   updatedAt: string
 }
 
@@ -81,6 +85,7 @@ const DEFAULT_PREFS: PersistentShieldPrefs = {
   autoGpsOnIntruder: true,
   liveAppMonitor: true,
   screenRecordEnabled: false,
+  monitorCamera: 'front',
   updatedAt: '',
 }
 
@@ -113,6 +118,8 @@ export function loadPersistentShieldPrefs(): PersistentShieldPrefs {
       autoGpsOnIntruder: typeof parsed.autoGpsOnIntruder === 'boolean' ? parsed.autoGpsOnIntruder : true,
       liveAppMonitor: typeof parsed.liveAppMonitor === 'boolean' ? parsed.liveAppMonitor : true,
       screenRecordEnabled: typeof parsed.screenRecordEnabled === 'boolean' ? parsed.screenRecordEnabled : false,
+      monitorCamera:
+        parsed.monitorCamera === 'back' || parsed.monitorCamera === 'both' ? parsed.monitorCamera : 'front',
       updatedAt: parsed.updatedAt || '',
     }
   } catch {
@@ -150,6 +157,7 @@ export async function syncNativeBackgroundService(prefs?: PersistentShieldPrefs,
       autoGpsOnIntruder: active.autoGpsOnIntruder,
       liveAppMonitor: active.liveAppMonitor,
       screenRecordEnabled: active.screenRecordEnabled,
+      monitorCamera: active.monitorCamera,
       apiBase: API_BASE,
       token,
     })
@@ -168,6 +176,7 @@ export async function stopNativeBackgroundService() {
       autoGpsOnIntruder: false,
       liveAppMonitor: false,
       screenRecordEnabled: false,
+      monitorCamera: 'front',
       apiBase: API_BASE,
       token: '',
     })
@@ -187,6 +196,7 @@ export async function getNativeBackgroundStatus() {
       liveAppMonitor: p.liveAppMonitor,
       screenRecordEnabled: p.screenRecordEnabled,
       screenCaptureActive: false,
+      monitorCamera: p.monitorCamera,
       hasUsageAccess: false,
       running: false,
       ignoringBatteryOptimizations: true,
@@ -205,6 +215,7 @@ export async function getNativeBackgroundStatus() {
       liveAppMonitor: p.liveAppMonitor,
       screenRecordEnabled: p.screenRecordEnabled,
       screenCaptureActive: false,
+      monitorCamera: p.monitorCamera,
       hasUsageAccess: false,
       running: false,
       ignoringBatteryOptimizations: false,

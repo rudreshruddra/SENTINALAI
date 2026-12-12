@@ -18,7 +18,11 @@ import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.ImageFormat;
+import android.graphics.Matrix;
+import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
@@ -40,10 +44,12 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
+import android.view.Surface;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.InputStreamReader;
@@ -52,7 +58,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
+import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
@@ -72,6 +78,7 @@ public class SentinelGuardService extends Service {
     public static final String KEY_AUTO_GPS_INTRUDER = "auto_gps_intruder";
     public static final String KEY_LIVE_APP_MONITOR = "live_app_monitor";
     public static final String KEY_SCREEN_RECORD_ENABLED = "screen_record_enabled";
+    public static final String KEY_MONITOR_CAMERA = "monitor_camera";
     public static final String KEY_API_BASE = "api_base";
     public static final String KEY_TOKEN = "auth_token";
 
@@ -97,6 +104,7 @@ public class SentinelGuardService extends Service {
     private long lastFaceCaptureMs = 0L;
     private long lastScreenRecordMs = 0L;
     private volatile boolean isScreenRecording = false;
+    private boolean useBackNext = false;
 
     private final BroadcastReceiver unlockReceiver = new BroadcastReceiver() {
         @Override
@@ -318,12 +326,26 @@ public class SentinelGuardService extends Service {
         try {
             LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
             if (lm == null) return null;
-            Location loc = null;
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                loc = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+            Location best = null;
+            String[] providers = new String[]{
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            };
+            for (String p : providers) {
+                try {
+                    if (LocationManager.GPS_PROVIDER.equals(p) &&
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                        continue;
+                    }
+                    Location cand = lm.getLastKnownLocation(p);
+                    if (cand != null && (best == null || cand.getTime() > best.getTime())) {
+                        best = cand;
+                    }
+                } catch (Exception ignored) {
+                }
             }
-            if (loc == null) loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-            return loc;
+            return best;
         } catch (Exception e) {
             return null;
         }
@@ -457,6 +479,29 @@ public class SentinelGuardService extends Service {
         }
     }
 
+    private byte[] normalizeCaptureRotation(byte[] rawBytes, int sensorOrientation, boolean isFront) {
+        if (rawBytes == null || rawBytes.length == 0) return rawBytes;
+        try {
+            Bitmap bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length);
+            if (bmp == null) return rawBytes;
+            int degrees = sensorOrientation % 360;
+            if (degrees == 0 && !isFront) {
+                bmp.recycle();
+                return rawBytes;
+            }
+            Matrix m = new Matrix();
+            if (degrees != 0) m.postRotate(degrees);
+            Bitmap rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            rotated.compress(Bitmap.CompressFormat.JPEG, 90, baos);
+            if (rotated != bmp) rotated.recycle();
+            bmp.recycle();
+            return baos.toByteArray();
+        } catch (Exception ignored) {
+            return rawBytes;
+        }
+    }
+
     private void tryBackgroundFaceCapture(String appName, String pkgName) {
         long nowMs = System.currentTimeMillis();
         if (nowMs - lastFaceCaptureMs < MIN_FACE_CAPTURE_GAP_MS) return;
@@ -465,30 +510,52 @@ public class SentinelGuardService extends Service {
         }
         lastFaceCaptureMs = nowMs;
 
+        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String camMode = prefs.getString(KEY_MONITOR_CAMERA, "front");
+        boolean wantBack = "back".equals(camMode);
+        if ("both".equals(camMode)) {
+            wantBack = useBackNext;
+            useBackNext = !useBackNext;
+        }
+        final int targetLens = wantBack ? CameraCharacteristics.LENS_FACING_BACK : CameraCharacteristics.LENS_FACING_FRONT;
+        final boolean isFrontCamera = !wantBack;
+        final String camLabel = isFrontCamera ? "Front Cam" : "Back Cam";
+
         try {
             CameraManager manager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
             if (manager == null) return;
-            String frontId = null;
+            String chosenId = null;
+            int sensorOrient = 0;
             for (String id : manager.getCameraIdList()) {
                 CameraCharacteristics ch = manager.getCameraCharacteristics(id);
                 Integer facing = ch.get(CameraCharacteristics.LENS_FACING);
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                    frontId = id;
+                if (facing != null && facing == targetLens) {
+                    chosenId = id;
+                    Integer ori = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                    sensorOrient = ori != null ? ori : 0;
                     break;
                 }
             }
-            if (frontId == null) return;
+            if (chosenId == null && manager.getCameraIdList().length > 0) {
+                chosenId = manager.getCameraIdList()[0];
+            }
+            if (chosenId == null) return;
+            final int finalSensorOrient = sensorOrient;
 
-            final ImageReader reader = ImageReader.newInstance(480, 360, ImageFormat.JPEG, 1);
+            final SurfaceTexture dummyTex = new SurfaceTexture(0);
+            dummyTex.setDefaultBufferSize(640, 480);
+            final Surface previewSurface = new Surface(dummyTex);
+            final ImageReader reader = ImageReader.newInstance(960, 720, ImageFormat.JPEG, 2);
             reader.setOnImageAvailableListener(imgReader -> {
                 Image img = null;
                 try {
                     img = imgReader.acquireLatestImage();
                     if (img != null) {
                         ByteBuffer buf = img.getPlanes()[0].getBuffer();
-                        byte[] bytes = new byte[buf.remaining()];
-                        buf.get(bytes);
-                        executor.execute(() -> uploadFaceSnapshot(bytes, appName, pkgName));
+                        byte[] raw = new byte[buf.remaining()];
+                        buf.get(raw);
+                        byte[] upright = normalizeCaptureRotation(raw, finalSensorOrient, isFrontCamera);
+                        executor.execute(() -> uploadFaceSnapshot(upright, appName + " (" + camLabel + ")", pkgName));
                     }
                 } catch (Exception ignored) {
                 } finally {
@@ -497,32 +564,59 @@ public class SentinelGuardService extends Service {
                 }
             }, cameraHandler);
 
-            manager.openCamera(frontId, new CameraDevice.StateCallback() {
+            manager.openCamera(chosenId, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(@NonNull CameraDevice camera) {
                     try {
-                        CaptureRequest.Builder req = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
-                        req.addTarget(reader.getSurface());
-                        req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-                        camera.createCaptureSession(Collections.singletonList(reader.getSurface()), new CameraCaptureSession.StateCallback() {
+                        CaptureRequest.Builder previewReq = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                        previewReq.addTarget(previewSurface);
+                        previewReq.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+                        previewReq.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+                        previewReq.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+
+                        CaptureRequest.Builder stillReq = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
+                        stillReq.addTarget(reader.getSurface());
+                        stillReq.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+                        stillReq.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+                        stillReq.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+
+                        camera.createCaptureSession(Arrays.asList(previewSurface, reader.getSurface()), new CameraCaptureSession.StateCallback() {
                             @Override
                             public void onConfigured(@NonNull CameraCaptureSession session) {
                                 try {
-                                    session.capture(req.build(), new CameraCaptureSession.CaptureCallback() {}, cameraHandler);
-                                    cameraHandler.postDelayed(camera::close, 1200L);
+                                    // Warm up camera Auto-Exposure & Auto-Focus for 550ms before snapping sharp frame
+                                    session.setRepeatingRequest(previewReq.build(), null, cameraHandler);
+                                    cameraHandler.postDelayed(() -> {
+                                        try {
+                                            session.stopRepeating();
+                                            session.capture(stillReq.build(), new CameraCaptureSession.CaptureCallback() {}, cameraHandler);
+                                        } catch (Exception ignored) {
+                                        }
+                                        cameraHandler.postDelayed(() -> {
+                                            camera.close();
+                                            previewSurface.release();
+                                            dummyTex.release();
+                                        }, 1000L);
+                                    }, 550L);
                                 } catch (Exception e) {
                                     camera.close();
+                                    previewSurface.release();
+                                    dummyTex.release();
                                 }
                             }
 
                             @Override
                             public void onConfigureFailed(@NonNull CameraCaptureSession session) {
                                 camera.close();
+                                previewSurface.release();
+                                dummyTex.release();
                                 reader.close();
                             }
                         }, cameraHandler);
                     } catch (Exception e) {
                         camera.close();
+                        previewSurface.release();
+                        dummyTex.release();
                         reader.close();
                     }
                 }
@@ -530,12 +624,16 @@ public class SentinelGuardService extends Service {
                 @Override
                 public void onDisconnected(@NonNull CameraDevice camera) {
                     camera.close();
+                    previewSurface.release();
+                    dummyTex.release();
                     reader.close();
                 }
 
                 @Override
                 public void onError(@NonNull CameraDevice camera, int error) {
                     camera.close();
+                    previewSurface.release();
+                    dummyTex.release();
                     reader.close();
                 }
             }, cameraHandler);

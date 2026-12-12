@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, Camera, CheckCircle2, KeyRound, LogOut, Plus, Save, Shield, Trash2, X } from 'lucide-react'
+import { AlertCircle, Camera, CheckCircle2, KeyRound, LogOut, Plus, RefreshCw, Save, Shield, Trash2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
@@ -99,6 +99,7 @@ export function Settings() {
 function AvatarCapture({avatar,onCapture}:{avatar:string;onCapture:(file:File)=>void}) {
   const [open,setOpen] = useState(false)
   const [ready,setReady] = useState(false)
+  const [facing,setFacing] = useState<'user' | 'environment'>('user')
   const [error,setError] = useState('')
   const video = useRef<HTMLVideoElement>(null)
   const stream = useRef<MediaStream | null>(null)
@@ -129,7 +130,7 @@ function AvatarCapture({avatar,onCapture}:{avatar:string;onCapture:(file:File)=>
 
       try {
         const nextStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+          video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
         })
         if (cancelled) {
@@ -142,7 +143,7 @@ function AvatarCapture({avatar,onCapture}:{avatar:string;onCapture:(file:File)=>
           await video.current.play()
         }
       } catch {
-        if (!cancelled) setError('Camera permission was not granted, or no camera is available. Allow camera access in app/browser settings and try again.')
+        if (!cancelled) setError('Camera permission was denied or the selected camera is unavailable.')
       }
     }
 
@@ -151,7 +152,7 @@ function AvatarCapture({avatar,onCapture}:{avatar:string;onCapture:(file:File)=>
       cancelled = true
       stopCamera()
     }
-  }, [open])
+  }, [open, facing])
 
   const capture = () => {
     if (!video.current || !ready || video.current.videoWidth === 0 || video.current.videoHeight === 0) {
@@ -168,5 +169,5 @@ function AvatarCapture({avatar,onCapture}:{avatar:string;onCapture:(file:File)=>
     },'image/jpeg',.9)
   }
 
-  return <div>{avatar ? <img src={`${apiOrigin}${avatar}`} className="h-16 w-16 rounded-full object-cover" alt="Profile"/> : <div className="grid h-16 w-16 place-items-center rounded-full bg-coral font-bold text-ink">ME</div>}<button onClick={open ? close : () => setOpen(true)} className="mt-2 flex items-center gap-1 text-xs text-cyan">{open ? <><X size={14}/> Close</> : <><Camera size={14}/> Open camera</>}</button>{open && createPortal(<div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-5 backdrop-blur-sm"><div className="glass w-full max-w-md rounded-lg p-5 shadow-2xl"><video ref={video} autoPlay muted playsInline onLoadedMetadata={() => setReady(true)} className="aspect-video w-full rounded-md bg-black object-cover"/>{!ready && !error && <p className="mt-3 text-sm text-slate-400">Starting camera...</p>}{error && <div className="mt-3 flex items-start gap-2 rounded-md border border-coral/35 bg-coral/10 p-3 text-sm text-coral"><AlertCircle size={17} className="mt-0.5 shrink-0"/><p>{error}</p></div>}<div className="mt-4 flex justify-end gap-2"><button onClick={close} className="rounded-md border border-white/15 px-3 py-2 text-sm">Cancel</button><button onClick={capture} disabled={!ready} className="rounded-md bg-cyan px-3 py-2 text-sm font-semibold text-ink disabled:opacity-60">Capture photo</button></div></div></div>, document.body)}</div>
+  return <div>{avatar ? <img src={`${apiOrigin}${avatar}`} className="h-16 w-16 rounded-full object-cover" alt="Profile"/> : <div className="grid h-16 w-16 place-items-center rounded-full bg-coral font-bold text-ink">ME</div>}<button onClick={open ? close : () => setOpen(true)} className="mt-2 flex items-center gap-1 text-xs text-cyan">{open ? <><X size={14}/> Close</> : <><Camera size={14}/> Open camera</>}</button>{open && createPortal(<div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-5 backdrop-blur-sm"><div className="glass w-full max-w-md rounded-lg p-5 shadow-2xl"><video ref={video} autoPlay muted playsInline onLoadedMetadata={() => setReady(true)} className="aspect-video w-full rounded-md bg-black object-cover"/>{!ready && !error && <p className="mt-3 text-sm text-slate-400">Starting camera...</p>}{error && <div className="mt-3 flex items-start gap-2 rounded-md border border-coral/35 bg-coral/10 p-3 text-sm text-coral"><AlertCircle size={17} className="mt-0.5 shrink-0"/><p>{error}</p></div>}<div className="mt-4 flex flex-wrap items-center justify-between gap-2"><button type="button" onClick={() => setFacing(f => f === 'user' ? 'environment' : 'user')} className="inline-flex items-center gap-1 rounded-md border border-cyan/40 bg-cyan/10 px-3 py-2 text-xs text-cyan"><RefreshCw size={13}/> Switch ({facing === 'user' ? 'Front' : 'Back'})</button><div className="flex gap-2"><button onClick={close} className="rounded-md border border-white/15 px-3 py-2 text-sm">Cancel</button><button onClick={capture} disabled={!ready} className="rounded-md bg-cyan px-3 py-2 text-sm font-semibold text-ink disabled:opacity-60">Capture photo</button></div></div></div></div>, document.body)}</div>
 }

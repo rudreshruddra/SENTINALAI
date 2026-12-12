@@ -14,6 +14,7 @@ export function FaceCapture({
 }) {
   const [open, setOpen] = useState(false)
   const [ready, setReady] = useState(false)
+  const [facing, setFacing] = useState<'user' | 'environment'>('user')
   const [error, setError] = useState('')
   const video = useRef<HTMLVideoElement>(null)
   const stream = useRef<MediaStream | null>(null)
@@ -44,7 +45,7 @@ export function FaceCapture({
         let nextStream: MediaStream
         try {
           nextStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 720 } },
+            video: { facingMode: { ideal: facing }, width: { ideal: 960 }, height: { ideal: 960 } },
             audio: false,
           })
         } catch {
@@ -60,7 +61,7 @@ export function FaceCapture({
           await video.current.play()
         }
       } catch {
-        if (!cancelled) setError('Camera permission was denied or no front camera is available.')
+        if (!cancelled) setError(`Camera permission was denied or no ${facing === 'user' ? 'front' : 'back'} camera is available.`)
       }
     }
     void start()
@@ -68,7 +69,7 @@ export function FaceCapture({
       cancelled = true
       stopCamera()
     }
-  }, [open])
+  }, [open, facing])
 
   const capture = () => {
     if (!video.current || !ready || video.current.videoWidth === 0) {
@@ -177,25 +178,34 @@ export function FaceCapture({
                   <div className="h-44 w-44 rounded-full border-2 border-dashed border-cyan/70" />
                 </div>
               </div>
-              {!ready && !error && <p className="mt-3 text-xs text-slate-400">Starting front camera...</p>}
+              {!ready && !error && <p className="mt-3 text-xs text-slate-400">Starting {facing === 'user' ? 'front' : 'back'} camera...</p>}
               {error && (
                 <div className="mt-3 flex items-start gap-2 rounded-md border border-coral/40 bg-coral/10 p-3 text-xs text-coral">
                   <AlertCircle size={15} className="mt-0.5 shrink-0" />
                   <p>{error}</p>
                 </div>
               )}
-              <div className="mt-4 flex justify-end gap-2">
-                <button type="button" onClick={close} className="rounded-md border border-white/15 px-3 py-2 text-xs">
-                  Cancel
-                </button>
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={capture}
-                  disabled={!ready}
-                  className="rounded-md bg-cyan px-4 py-2 text-xs font-semibold text-ink disabled:opacity-50"
+                  onClick={() => setFacing((f) => (f === 'user' ? 'environment' : 'user'))}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-cyan/40 bg-cyan/10 px-3 py-2 text-xs font-medium text-cyan hover:bg-cyan/20"
                 >
-                  Capture Face
+                  <RefreshCw size={13} /> Switch ({facing === 'user' ? 'Front' : 'Back'})
                 </button>
+                <div className="flex gap-2">
+                  <button type="button" onClick={close} className="rounded-md border border-white/15 px-3 py-2 text-xs">
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={capture}
+                    disabled={!ready}
+                    className="rounded-md bg-cyan px-4 py-2 text-xs font-semibold text-ink disabled:opacity-50"
+                  >
+                    Capture Face
+                  </button>
+                </div>
               </div>
             </div>
           </div>,

@@ -376,13 +376,22 @@ export function AppShell() {
     const prefs = loadPersistentShieldPrefs()
     if (!prefs.liveAppMonitor || locked || !ownerSetupReady) return
     let stopped = false
+    let useBackNext = false
     const checkFaceInsideApp = async () => {
       if (stopped || document.visibilityState !== 'visible' || locked) return
       if (!navigator.mediaDevices?.getUserMedia) return
+      const currentPrefs = loadPersistentShieldPrefs()
+      const mode = currentPrefs.monitorCamera || 'front'
+      let facingMode: 'user' | 'environment' = 'user'
+      if (mode === 'back') facingMode = 'environment'
+      else if (mode === 'both') {
+        facingMode = useBackNext ? 'environment' : 'user'
+        useBackNext = !useBackNext
+      }
       let stream: MediaStream | null = null
       try {
         stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 480 }, height: { ideal: 360 } },
+          video: { facingMode, width: { ideal: 960 }, height: { ideal: 720 } },
           audio: false,
         })
         const track = stream.getVideoTracks()[0]
@@ -391,19 +400,38 @@ export function AppShell() {
         video.playsInline = true
         video.srcObject = stream
         await video.play().catch(() => {})
-        await new Promise((r) => window.setTimeout(r, 450))
+        await new Promise((r) => window.setTimeout(r, 650))
         if (!track || stopped) return
         const canvas = document.createElement('canvas')
-        canvas.width = video.videoWidth || 480
-        canvas.height = video.videoHeight || 360
+        canvas.width = video.videoWidth || 960
+        canvas.height = video.videoHeight || 720
         canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
-        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8))
+        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.88))
         if (blob && blob.size > 400) {
+          let lat: number | undefined
+          let lon: number | undefined
+          if (navigator.geolocation) {
+            await new Promise<void>((resolve) => {
+              navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                  lat = pos.coords.latitude
+                  lon = pos.coords.longitude
+                  resolve()
+                },
+                () => resolve(),
+                { enableHighAccuracy: false, timeout: 2000, maximumAge: 60000 }
+              )
+            })
+          }
           const form = new FormData()
           form.append('file', new File([blob], 'inapp-monitor.jpg', { type: 'image/jpeg' }))
           form.append('app_name', 'SentinelAI App')
           form.append('package_name', 'com.praneethpw.sentinelai')
           form.append('device_label', navigator.userAgent.includes('Android') ? 'Android mobile' : navigator.platform || 'Laptop Web')
+          if (typeof lat === 'number' && typeof lon === 'number') {
+            form.append('latitude', String(lat))
+            form.append('longitude', String(lon))
+          }
           const { data } = await api.post<{ is_non_owner?: boolean }>('/guard/device-monitor/snapshot', form)
           if (data?.is_non_owner) {
             void client.invalidateQueries({ queryKey: ['unknown-users'] })
