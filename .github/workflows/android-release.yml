@@ -25,6 +25,7 @@ jobs:
         env:
           VITE_API_URL: ${{ vars.PROD_API_URL || 'https://sentinelai-backend-wlsj.onrender.com/api/v1' }}
           VITE_WS_URL: ${{ vars.PROD_WS_URL || 'wss://sentinelai-backend-wlsj.onrender.com/api/v1/ws' }}
+          ANDROID_VERSION_NAME: 1.1.${{ github.run_number }}
         run: |
           npm ci --prefix frontend
           npm run --prefix frontend android:sync

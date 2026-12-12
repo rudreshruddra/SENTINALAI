@@ -5,5 +5,6 @@ export default defineConfig({
   plugins: [react()],
   define: {
     __APP_BUILD_TS__: Math.floor(Date.now() / 1000),
+    __APP_VERSION_NAME__: JSON.stringify(process.env.ANDROID_VERSION_NAME || '1.1.latest'),
   },
 })

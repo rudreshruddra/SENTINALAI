@@ -100,6 +100,7 @@ export function Updates() {
   const [checkedMsg, setCheckedMsg] = useState('')
   const [copied, setCopied] = useState(false)
   const installedBuildTs = typeof __APP_BUILD_TS__ === 'number' ? __APP_BUILD_TS__ : 0
+  const installedVersionName = typeof __APP_VERSION_NAME__ === 'string' ? __APP_VERSION_NAME__ : 'Installed Build'
 
   const apkInfo = useQuery({
     queryKey: ['apk-info'],
@@ -119,6 +120,11 @@ export function Updates() {
   const buildDate = apkInfo.data?.version_ts ? formatLocalDateTime(apkInfo.data.version_ts) : 'Waiting for cloud release...'
   const installedDate = installedBuildTs ? formatLocalDateTime(installedBuildTs) : 'Unknown'
   const sizeMb = apkInfo.data?.size_bytes ? (apkInfo.data.size_bytes / 1_000_000).toFixed(2) : '0.00'
+  const pendingChanges = (apkInfo.data?.changelog ?? []).filter((entry) => {
+    if (!entry.date || !installedBuildTs) return true
+    const entryTs = Math.floor(new Date(entry.date).getTime() / 1000)
+    return Number.isNaN(entryTs) || entryTs > installedBuildTs + 60
+  })
 
   const handleCheck = async () => {
     const res = await apkInfo.refetch()
@@ -209,9 +215,32 @@ export function Updates() {
                 <p className="font-semibold text-lime">
                   Update available — {apkInfo.data?.version_name || 'Latest Build'} ({sizeMb} MB)
                 </p>
-                <p className="text-xs text-slate-400">
-                  Installed build: {installedDate} · Latest server build: {buildDate}
-                </p>
+                <div className="grid gap-1.5 rounded-md border border-white/10 bg-black/40 p-2.5 text-xs">
+                  <p className="text-slate-300">
+                    <span className="text-slate-400">Currently Installed:</span>{' '}
+                    <strong className="text-white">{installedVersionName}</strong> ({installedDate})
+                  </p>
+                  <p className="text-lime">
+                    <span className="text-slate-400">New Update Version:</span>{' '}
+                    <strong>{apkInfo.data?.version_name || 'Latest Build'}</strong> ({buildDate} · {sizeMb} MB)
+                  </p>
+                </div>
+
+                {/* Point-to-point preview shown BEFORE installing the update */}
+                <div className="rounded-md border border-lime/30 bg-lime/[.06] p-3 space-y-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-lime">
+                    Changes You Will Get After Installing This Update (Point by Point):
+                  </p>
+                  <ol className="list-decimal space-y-1.5 pl-4 text-xs leading-5 text-slate-200">
+                    {(pendingChanges.length > 0
+                      ? pendingChanges.map((entry) => humanizeCommitMessage(entry.message))
+                      : LATEST_HIGHLIGHTS.slice(0, 5).map((h) => `${h.title}: ${h.detail}`)
+                    ).map((text, idx) => (
+                      <li key={idx}>{text}</li>
+                    ))}
+                  </ol>
+                </div>
+
                 <a
                   href={downloadHref}
                   target="_blank"
@@ -225,9 +254,11 @@ export function Updates() {
               <div className="flex items-start gap-2.5 text-emerald-300">
                 <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
                 <div>
-                  <p className="font-semibold">Your Android app is up to date</p>
+                  <p className="font-semibold">
+                    Your Android app is up to date ({apkInfo.data?.version_name || installedVersionName})
+                  </p>
                   <p className="mt-1 text-xs text-slate-400">
-                    Installed build: {installedDate} · Latest release: {buildDate}
+                    Installed: {installedVersionName} ({installedDate}) · Latest server build: {buildDate}
                   </p>
                 </div>
               </div>
