@@ -327,8 +327,9 @@ async def websocket_feed(ws: WebSocket, token: str = Query(...), client: str = Q
         await ws.close(code=1008); return
     is_web = client != "android"
     await hub.connect(ws, user_id, is_web=is_web)
-    await ws.send_json({"type": "usb_pair_status", "connected": hub.has_active_usb(user_id)})
-    await hub.send_mirror_snapshot(ws, user_id)
+    if hub.has_active_usb(user_id):
+        await ws.send_json({"type": "usb_pair_status", "connected": True})
+        await hub.send_mirror_snapshot(ws, user_id)
     receive_task = asyncio.create_task(ws.receive())
     try:
         while True:
@@ -357,5 +358,7 @@ async def websocket_feed(ws: WebSocket, token: str = Query(...), client: str = Q
         pass
     finally:
         receive_task.cancel()
+        was_usb = hub.usb_clients.get(ws, False)
         hub.disconnect(ws)
-        await hub.broadcast_usb_status(user_id)
+        if was_usb:
+            await hub.broadcast_usb_status(user_id)
