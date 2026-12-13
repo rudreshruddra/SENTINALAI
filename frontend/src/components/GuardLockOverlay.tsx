@@ -223,12 +223,30 @@ export function GuardLockOverlay({
       let filename = kind === 'photo' ? 'intruder.jpg' : 'intruder.webm'
 
       if (kind === 'photo') {
-        await new Promise((r) => setTimeout(r, 250))
+        for (let i = 0; i < 10 && (!video || !video.videoWidth || video.readyState < 2); i++) {
+          await new Promise((r) => setTimeout(r, 60))
+        }
         const canvas = document.createElement('canvas')
         canvas.width = video?.videoWidth || 640
         canvas.height = video?.videoHeight || 480
-        if (video) canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
-        blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86))
+        if (video && video.videoWidth > 0) {
+          canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
+          blob = await new Promise<Blob | null>((resolve) => {
+            canvas.toBlob((b) => {
+              if (b && b.size > 0) return resolve(b)
+              try {
+                const b64 = canvas.toDataURL('image/jpeg', 0.86).split(',')[1] || ''
+                if (!b64) return resolve(null)
+                const bin = atob(b64)
+                const arr = new Uint8Array(bin.length)
+                for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j)
+                resolve(new Blob([arr], { type: 'image/jpeg' }))
+              } catch {
+                resolve(null)
+              }
+            }, 'image/jpeg', 0.86)
+          })
+        }
       } else if (typeof MediaRecorder !== 'undefined') {
         const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
           ? 'video/webm;codecs=vp8'
@@ -313,14 +331,15 @@ export function GuardLockOverlay({
           const liveRes = await api.post<{ live: boolean; message?: string }>('/guard/liveness-check', liveForm).catch(() => null)
           if (liveRes && liveRes.data && liveRes.data.live === false) {
             const locSpoof = await readQuickLocation()
-            await api.post('/guard/incidents/note', {
-              attempts: 1,
-              device_label: navigator.platform || 'Device',
-              reason: `Photo spoof attempt blocked: ${liveRes.data.message || 'static image held to camera'}`,
-              alarm: true,
-              latitude: locSpoof.lat,
-              longitude: locSpoof.lon,
-            }).catch(() => {})
+            const spoofForm = new FormData()
+            spoofForm.append('file', new File([blob], 'spoof-attempt.jpg', { type: 'image/jpeg' }))
+            spoofForm.append('kind', 'photo')
+            spoofForm.append('attempts', '1')
+            spoofForm.append('device_label', `Spoof Blocked · ${navigator.userAgent.includes('Android') ? 'Android mobile' : navigator.platform || 'Device'}`)
+            spoofForm.append('latitude', locSpoof.lat)
+            spoofForm.append('longitude', locSpoof.lon)
+            spoofForm.append('alarm', 'true')
+            await api.post('/guard/incidents', spoofForm).catch(() => {})
             return {
               ok: false,
               mismatch: true,
