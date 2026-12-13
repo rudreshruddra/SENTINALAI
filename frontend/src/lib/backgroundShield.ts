@@ -8,6 +8,7 @@ type SentinelBackgroundNative = {
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
     screenRecordEnabled?: boolean
+    autoScreenshot?: boolean
     monitorCamera?: 'front' | 'back' | 'both'
     apiBase: string
     token: string
@@ -55,6 +56,7 @@ export type PersistentShieldPrefs = {
   autoGpsOnIntruder: boolean
   liveAppMonitor: boolean
   screenRecordEnabled: boolean
+  autoScreenshot: boolean
   monitorCamera: 'front' | 'back' | 'both'
   updatedAt: string
 }
@@ -88,6 +90,7 @@ const DEFAULT_PREFS: PersistentShieldPrefs = {
   autoGpsOnIntruder: true,
   liveAppMonitor: true,
   screenRecordEnabled: false,
+  autoScreenshot: true,
   monitorCamera: 'front',
   updatedAt: '',
 }
@@ -121,6 +124,7 @@ export function loadPersistentShieldPrefs(): PersistentShieldPrefs {
       autoGpsOnIntruder: typeof parsed.autoGpsOnIntruder === 'boolean' ? parsed.autoGpsOnIntruder : true,
       liveAppMonitor: typeof parsed.liveAppMonitor === 'boolean' ? parsed.liveAppMonitor : true,
       screenRecordEnabled: typeof parsed.screenRecordEnabled === 'boolean' ? parsed.screenRecordEnabled : false,
+      autoScreenshot: typeof parsed.autoScreenshot === 'boolean' ? parsed.autoScreenshot : true,
       monitorCamera:
         parsed.monitorCamera === 'back' || parsed.monitorCamera === 'both' ? parsed.monitorCamera : 'front',
       updatedAt: parsed.updatedAt || '',
@@ -160,6 +164,7 @@ export async function syncNativeBackgroundService(prefs?: PersistentShieldPrefs,
       autoGpsOnIntruder: active.autoGpsOnIntruder,
       liveAppMonitor: active.liveAppMonitor,
       screenRecordEnabled: active.screenRecordEnabled,
+      autoScreenshot: active.autoScreenshot ?? true,
       monitorCamera: active.monitorCamera,
       apiBase: API_BASE,
       token,
@@ -179,6 +184,7 @@ export async function stopNativeBackgroundService() {
       autoGpsOnIntruder: false,
       liveAppMonitor: false,
       screenRecordEnabled: false,
+      autoScreenshot: false,
       monitorCamera: 'front',
       apiBase: API_BASE,
       token: '',

@@ -3,30 +3,30 @@ import {
   AlertCircle,
   Camera,
   CheckCircle2,
-  Eye,
   KeyRound,
   Lock,
   MapPin,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
   ShieldCheck,
   Trash2,
   UserCheck,
-  Video,
   Volume2,
   X,
 } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { FaceCapture } from '../components/FaceCapture'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { OwnerFaceEnrollModal } from '../components/OwnerFaceEnrollModal'
 import { PowerOffShieldCard } from '../components/PowerOffShieldCard'
 import { SecureImage } from '../components/SecureImage'
 import { TrustDeviceOtpModal, isNewDeviceOtpRequiredError } from '../components/TrustDeviceOtpModal'
-import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
+import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl } from '../lib/api'
 import {
   ALARM_SOUND_OPTIONS,
   previewAlarmSound,
@@ -247,7 +247,6 @@ export function DeviceGuard() {
   const [grantFacePreview, setGrantFacePreview] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [preview, setPreview] = useState<{ title: string; kind: 'photo' | 'video'; meta: string; url: string } | null>(null)
-  const [incidentFilter, setIncidentFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
   const [logFilter, setLogFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
   const [enroll5Open, setEnroll5Open] = useState(false)
   const [trustModalOpen, setTrustModalOpen] = useState(false)
@@ -636,53 +635,6 @@ export function DeviceGuard() {
     onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not delete GPS anchor.') }),
   })
 
-  const reviewIncident = useMutation({
-    mutationFn: (id: number) => api.post(`/guard/incidents/${id}/review`),
-    onMutate: async (id: number) => {
-      await client.cancelQueries({ queryKey: ['guard-incidents'] })
-      const prev = client.getQueryData<Incident[]>(['guard-incidents'])
-      client.setQueryData<Incident[]>(['guard-incidents'], (old) =>
-        (old || []).map((item) => (item.id === id ? { ...item, reviewed: true } : item)),
-      )
-      return { prev }
-    },
-    onError: (_e, _id, ctx) => {
-      if (ctx?.prev) client.setQueryData(['guard-incidents'], ctx.prev)
-    },
-    onSettled: () => void client.invalidateQueries({ queryKey: ['guard-incidents'] }),
-  })
-
-  const deleteIncident = useMutation({
-    mutationFn: (id: number) => api.delete(`/guard/incidents/${id}`),
-    onMutate: async (id: number) => {
-      await client.cancelQueries({ queryKey: ['guard-incidents'] })
-      const prev = client.getQueryData<Incident[]>(['guard-incidents'])
-      client.setQueryData<Incident[]>(['guard-incidents'], (old) => (old || []).filter((item) => item.id !== id))
-      return { prev }
-    },
-    onError: (_e, _id, ctx) => {
-      if (ctx?.prev) client.setQueryData(['guard-incidents'], ctx.prev)
-    },
-    onSettled: () => void client.invalidateQueries({ queryKey: ['guard-incidents'] }),
-  })
-
-  const openEvidence = async (incident: Incident) => {
-    try {
-      const url = await fetchEvidenceBlobUrl(incident.id)
-      if (preview?.url) URL.revokeObjectURL(preview.url)
-      setPreview({
-        title: `${incident.kind === 'video' ? 'Intruder Short Video' : 'Intruder Photo'} — Attempt #${incident.attempts}`,
-        kind: incident.kind === 'video' ? 'video' : 'photo',
-        meta: `Captured ${formatLocalDateTime(incident.created_at)} on ${incident.device_label || 'device'}${
-          incident.latitude ? ` · GPS ${incident.latitude}, ${incident.longitude}` : ''
-        }`,
-        url,
-      })
-    } catch (err) {
-      setFeedback({ kind: 'err', text: apiError(err, 'Could not load evidence file.') })
-    }
-  }
-
   const openLogFace = async (log: AccessLog) => {
     try {
       const url = await fetchAccessLogFaceBlobUrl(log.id)
@@ -713,16 +665,25 @@ export function DeviceGuard() {
           </p>
         </div>
         {draft.configured && (
-          <button
-            type="button"
-            onClick={() => {
-              sessionStorage.removeItem('sentinel_guard_unlocked')
-              window.dispatchEvent(new Event('sentinel:lock-now'))
-            }}
-            className="flex items-center gap-2 rounded-md bg-cyan px-4 py-2.5 text-sm font-semibold text-ink shadow-glow"
-          >
-            <Lock size={16} /> Lock &amp; Test Guard Now
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void client.invalidateQueries()}
+              className="flex items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-3 py-2.5 text-xs font-semibold text-slate-200 hover:bg-white/10"
+            >
+              <RefreshCw size={15} /> Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                sessionStorage.removeItem('sentinel_guard_unlocked')
+                window.dispatchEvent(new Event('sentinel:lock-now'))
+              }}
+              className="flex items-center gap-2 rounded-md bg-cyan px-4 py-2.5 text-sm font-semibold text-ink shadow-glow"
+            >
+              <Lock size={16} /> Lock &amp; Test Guard Now
+            </button>
+          </div>
         )}
       </header>
 
@@ -1243,9 +1204,9 @@ export function DeviceGuard() {
               </div>
               <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
                 <span>
-                  <strong className="text-amber-300">Unauthorized Screen Recording (Saved in Subject Vault → Videos)</strong>
+                  <strong className="text-amber-300">Whole-Phone Screen Recording (All Apps &amp; Sleep)</strong>
                   <span className="block text-[11px] text-slate-400">
-                    Records screen activity ONLY when an unauthorized user is detected (never records the Primary Holder or granted guests). Stays ON permanently until you disable it.
+                    Records the entire mobile screen across any app whenever an unauthorized person is detected (or on wake/unlock while ZolGuard is closed).
                   </span>
                 </span>
                 <input
@@ -1253,6 +1214,26 @@ export function DeviceGuard() {
                   className="h-4 w-4 shrink-0"
                   checked={shieldPrefs.screenRecordEnabled}
                   onChange={(e) => void toggleNonOwnerScreenRecording(e.target.checked)}
+                />
+              </label>
+              <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
+                <span>
+                  <strong className="text-cyan">Auto-Screenshot Mobile Screen (Non-Owner)</strong>
+                  <span className="block text-[11px] text-slate-400">
+                    Captures a clean full-screen screenshot of whichever app the intruder is viewing alongside their camera photo.
+                  </span>
+                </span>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0"
+                  checked={shieldPrefs.autoScreenshot ?? true}
+                  onChange={async (e) => {
+                    const checked = e.target.checked
+                    if (checked && bgStatus.native && !bgStatus.screenCaptureActive) {
+                      await requestAndroidScreenRecording()
+                    }
+                    await updatePersistentShield({ autoScreenshot: checked })
+                  }}
                 />
               </label>
               {bgStatus.native && shieldPrefs.screenRecordEnabled && !bgStatus.screenCaptureActive && (
@@ -1602,89 +1583,26 @@ export function DeviceGuard() {
         </div>
       </section>
 
-      {/* Intruder Evidence Gallery */}
-      <section className="glass rounded-xl p-5">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="text-coral" size={19} />
-            <h2 className="font-semibold">Captured Intruder Evidence</h2>
+      {/* Photo & Video Proofs live exclusively in Evidence & Map and Folders */}
+      <section className="glass rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <span className="grid h-10 w-10 place-items-center rounded-lg bg-cyan/15 text-cyan">
+            <ShieldAlert size={20} />
+          </span>
+          <div>
+            <h2 className="font-semibold">Evidence &amp; Subject Folders ({incidents.data?.length ?? 0} captures)</h2>
+            <p className="text-xs text-slate-400">
+              All captured photos, mobile screenshots &amp; screen recordings are kept exclusively in Evidence &amp; Map and Folders.
+            </p>
           </div>
-          <span className="text-xs text-slate-400">{incidents.data?.length ?? 0} record(s)</span>
         </div>
-
-        <div className="mt-3">
-          <IssueSearchBar
-            value={incidentFilter}
-            onChange={setIncidentFilter}
-            placeholder="Search intruder proof, device, date, or time..."
-            totalCount={incidents.data?.length ?? 0}
-            filteredCount={(incidents.data || []).filter((inc) => matchesIssueFilter(inc.created_at, [inc.kind, inc.device_label, inc.attempts, inc.alarm_triggered ? 'alarm' : ''], incidentFilter)).length}
-          />
-        </div>
-
-        <div className="mt-4 space-y-3">
-          {(incidents.data || []).filter((inc) => matchesIssueFilter(inc.created_at, [inc.kind, inc.device_label, inc.attempts, inc.alarm_triggered ? 'alarm' : ''], incidentFilter)).length ? (
-            (incidents.data || [])
-              .filter((inc) => matchesIssueFilter(inc.created_at, [inc.kind, inc.device_label, inc.attempts, inc.alarm_triggered ? 'alarm' : ''], incidentFilter))
-              .map((inc) => (
-              <article key={inc.id} className={`flex flex-wrap items-center justify-between gap-4 rounded-lg bg-white/[.04] p-4 ${inc.reviewed ? 'opacity-65' : ''}`}>
-                <div className="flex items-start gap-3">
-                  <span className="mt-0.5 grid h-10 w-10 place-items-center rounded-lg bg-coral/15 text-coral">
-                    {inc.kind === 'video' ? <Video size={19} /> : <Camera size={19} />}
-                  </span>
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="font-semibold">
-                        {inc.kind === 'video' ? 'Intruder Short Video' : 'Intruder Photo Snapshot'}
-                      </p>
-                      <span className="rounded-full bg-coral/20 px-2 py-0.5 text-[10px] font-semibold uppercase text-coral">
-                        {inc.attempts} failed attempts
-                      </span>
-                      {inc.alarm_triggered && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-lime/15 px-2 py-0.5 text-[10px] font-semibold text-lime">
-                          <Volume2 size={11} /> Alarm triggered
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-1 text-xs text-slate-400">
-                      {inc.device_label || 'Device'} · {formatLocalDateTime(inc.created_at)}
-                      {inc.latitude && inc.longitude ? ` · GPS ${Number(inc.latitude).toFixed(4)}, ${Number(inc.longitude).toFixed(4)}` : ''}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  {inc.has_evidence && (
-                    <button
-                      type="button"
-                      onClick={() => void openEvidence(inc)}
-                      className="flex items-center gap-1.5 rounded-md bg-cyan px-3 py-1.5 text-xs font-semibold text-ink"
-                    >
-                      <Eye size={14} /> View {inc.kind}
-                    </button>
-                  )}
-                  {!inc.reviewed && (
-                    <button
-                      type="button"
-                      onClick={() => reviewIncident.mutate(inc.id)}
-                      className="rounded-md border border-lime/40 px-2.5 py-1.5 text-xs text-lime"
-                    >
-                      Mark reviewed
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    aria-label="Delete incident"
-                    onClick={() => deleteIncident.mutate(inc.id)}
-                    className="p-1.5 text-coral hover:bg-coral/10 rounded"
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </div>
-              </article>
-            ))
-          ) : (
-            <p className="text-sm text-slate-500">No intruder photos or videos have been recorded yet.</p>
-          )}
+        <div className="flex flex-wrap gap-2">
+          <Link to="/app/evidence" className="rounded-md bg-cyan px-3.5 py-2 text-xs font-bold text-ink">
+            Open Evidence &amp; Map
+          </Link>
+          <Link to="/app/folders" className="rounded-md border border-lime/40 bg-lime/10 px-3.5 py-2 text-xs font-semibold text-lime">
+            Open Folders
+          </Link>
         </div>
       </section>
 

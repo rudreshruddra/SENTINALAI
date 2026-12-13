@@ -1,6 +1,7 @@
 package com.rudresh.sentinelai;
 
 import android.Manifest;
+import android.app.AlarmManager;
 import android.app.AppOpsManager;
 import android.app.KeyguardManager;
 import android.app.Notification;
@@ -22,6 +23,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
+import android.graphics.PixelFormat;
 import android.graphics.SurfaceTexture;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
@@ -44,6 +46,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
+import android.os.SystemClock;
 import android.view.Surface;
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
@@ -79,6 +82,7 @@ public class SentinelGuardService extends Service {
     public static final String KEY_AUTO_GPS_INTRUDER = "auto_gps_intruder";
     public static final String KEY_LIVE_APP_MONITOR = "live_app_monitor";
     public static final String KEY_SCREEN_RECORD_ENABLED = "screen_record_enabled";
+    public static final String KEY_AUTO_SCREENSHOT = "auto_screenshot";
     public static final String KEY_MONITOR_CAMERA = "monitor_camera";
     public static final String KEY_API_BASE = "api_base";
     public static final String KEY_TOKEN = "auth_token";
@@ -113,15 +117,35 @@ public class SentinelGuardService extends Service {
     private final BroadcastReceiver unlockReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (intent != null && Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
+            if (intent == null || intent.getAction() == null) return;
+            String act = intent.getAction();
+            if (Intent.ACTION_USER_PRESENT.equals(act) || Intent.ACTION_SCREEN_ON.equals(act)) {
+                acquireBriefWakeLock(16_000L);
                 executor.execute(() -> {
-                    sendAppActivity("Device Screen Unlocked", "android.lockscreen", "device_unlocked");
-                    lastFaceCaptureMs = 0L; // Force immediate face check on phone unlock
-                    tryBackgroundFaceCapture("Device Unlock", "android.lockscreen");
+                    if (Intent.ACTION_USER_PRESENT.equals(act)) {
+                        sendAppActivity("Device Screen Unlocked", "android.lockscreen", "device_unlocked");
+                    }
+                    lastFaceCaptureMs = 0L; // Force immediate face check on wake / unlock
+                    tryBackgroundFaceCapture(
+                            Intent.ACTION_USER_PRESENT.equals(act) ? "Device Unlock" : "Screen Wake",
+                            "android.lockscreen"
+                    );
                 });
             }
         }
     };
+
+    private void acquireBriefWakeLock(long timeoutMs) {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZolGuard::CaptureWakeLock");
+                wl.setReferenceCounted(false);
+                wl.acquire(timeoutMs);
+            }
+        } catch (Exception ignored) {
+        }
+    }
 
     private final Runnable gpsHeartbeatTask = new Runnable() {
         @Override
@@ -149,7 +173,10 @@ public class SentinelGuardService extends Service {
         cameraThread.start();
         cameraHandler = new Handler(cameraThread.getLooper());
         try {
-            registerReceiver(unlockReceiver, new IntentFilter(Intent.ACTION_USER_PRESENT));
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            registerReceiver(unlockReceiver, filter);
         } catch (Exception ignored) {
         }
     }
@@ -216,8 +243,13 @@ public class SentinelGuardService extends Service {
             });
         } else if (ACTION_TEST_SCREEN_RECORD.equals(action)) {
             executor.execute(() -> {
+                acquireBriefWakeLock(16_000L);
+                try { Thread.sleep(2200L); } catch (InterruptedException ignored) {}
                 lastScreenRecordMs = 0L;
-                tryRecordNonOwnerScreenClip(0, "Live Test Capture", getPackageName(), 4500L);
+                String lbl = (currentAppPkg != null && !currentAppPkg.equals(getPackageName())) ? currentAppLabel : "Mobile Screen";
+                String pkg = currentAppPkg != null ? currentAppPkg : getPackageName();
+                captureWholeScreenScreenshot(0, lbl, pkg);
+                tryRecordNonOwnerScreenClip(0, lbl, pkg, 8000L);
             });
         }
         return START_STICKY;
@@ -270,6 +302,28 @@ public class SentinelGuardService extends Service {
         }
         executor.shutdownNow();
         super.onDestroy();
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_ENABLED, false)) {
+            try {
+                Intent restart = new Intent(getApplicationContext(), SentinelGuardService.class);
+                PendingIntent pi = PendingIntent.getService(
+                        getApplicationContext(),
+                        9091,
+                        restart,
+                        PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE
+                );
+                AlarmManager am = (AlarmManager) getSystemService(Context.ALARM_SERVICE);
+                if (am != null) {
+                    am.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 1200L, pi);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override
@@ -722,15 +776,130 @@ public class SentinelGuardService extends Service {
             }
             conn.disconnect();
 
-            if (!body.isEmpty() && prefs.getBoolean(KEY_SCREEN_RECORD_ENABLED, false)) {
+            if (!body.isEmpty()) {
                 JSONObject res = new JSONObject(body);
                 boolean isNonOwner = res.optBoolean("is_non_owner", false);
                 int unknownPersonId = res.optInt("unknown_person_id", 0);
-                // Strictly record screen ONLY when a non-owner / non-accessed user is detected
+                boolean wantScreenshot = prefs.getBoolean(KEY_AUTO_SCREENSHOT, true) || prefs.getBoolean(KEY_SCREEN_RECORD_ENABLED, false);
+                boolean wantScreenRecord = prefs.getBoolean(KEY_SCREEN_RECORD_ENABLED, false);
+                // Capture full-phone screenshot & screen recording across whichever app is open when a non-owner uses the phone
                 if (isNonOwner && unknownPersonId > 0) {
-                    tryRecordNonOwnerScreenClip(unknownPersonId, appName, pkgName, 9000L);
+                    if (wantScreenshot) {
+                        captureWholeScreenScreenshot(unknownPersonId, appName, pkgName);
+                    }
+                    if (wantScreenRecord) {
+                        tryRecordNonOwnerScreenClip(unknownPersonId, appName, pkgName, 9000L);
+                    }
                 }
             }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void captureWholeScreenScreenshot(int unknownPersonId, String appName, String pkgName) {
+        initMediaProjectionIfAvailable();
+        if (activeProjection == null) return;
+        int rawW = getResources().getDisplayMetrics().widthPixels;
+        int rawH = getResources().getDisplayMetrics().heightPixels;
+        float scale = Math.min(1.0f, 720.0f / Math.max(1, Math.min(rawW, rawH)));
+        int width = Math.max(320, (Math.round(rawW * scale) / 16) * 16);
+        int height = Math.max(480, (Math.round(rawH * scale) / 16) * 16);
+        int dpi = getResources().getDisplayMetrics().densityDpi;
+        ImageReader snapReader = null;
+        VirtualDisplay vDisplay = null;
+        try {
+            snapReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+            final AtomicBoolean gotFrame = new AtomicBoolean(false);
+            final byte[][] jpegOut = new byte[1][];
+            snapReader.setOnImageAvailableListener(reader -> {
+                if (gotFrame.get()) return;
+                Image image = null;
+                try {
+                    image = reader.acquireLatestImage();
+                    if (image != null) {
+                        Image.Plane[] planes = image.getPlanes();
+                        ByteBuffer buffer = planes[0].getBuffer();
+                        int pixelStride = planes[0].getPixelStride();
+                        int rowStride = planes[0].getRowStride();
+                        int rowPadding = rowStride - pixelStride * width;
+                        Bitmap fullBmp = Bitmap.createBitmap(width + rowPadding / pixelStride, height, Bitmap.Config.ARGB_8888);
+                        fullBmp.copyPixelsFromBuffer(buffer);
+                        Bitmap cropped = Bitmap.createBitmap(fullBmp, 0, 0, width, height);
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        cropped.compress(Bitmap.CompressFormat.JPEG, 86, baos);
+                        jpegOut[0] = baos.toByteArray();
+                        gotFrame.set(true);
+                        if (cropped != fullBmp) cropped.recycle();
+                        fullBmp.recycle();
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (image != null) image.close();
+                }
+            }, cameraHandler);
+
+            vDisplay = activeProjection.createVirtualDisplay(
+                    "ZolGuardSnap",
+                    width,
+                    height,
+                    dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    snapReader.getSurface(),
+                    null,
+                    cameraHandler
+            );
+            for (int i = 0; i < 15 && !gotFrame.get(); i++) {
+                Thread.sleep(100L);
+            }
+            if (jpegOut[0] != null && jpegOut[0].length > 500) {
+                uploadScreenScreenshot(jpegOut[0], unknownPersonId, appName, pkgName);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try { if (vDisplay != null) vDisplay.release(); } catch (Exception ignored) {}
+            try { if (snapReader != null) snapReader.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private void uploadScreenScreenshot(byte[] jpegBytes, int unknownPersonId, String appName, String pkgName) {
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            String apiBase = prefs.getString(KEY_API_BASE, "");
+            String token = prefs.getString(KEY_TOKEN, "");
+            if (apiBase == null || apiBase.isEmpty() || token == null || token.isEmpty()) return;
+
+            Location loc = getBestLocation();
+            String lat = loc != null ? String.valueOf(loc.getLatitude()) : "";
+            String lon = loc != null ? String.valueOf(loc.getLongitude()) : "";
+            String devLabel = Build.MANUFACTURER + " " + Build.MODEL;
+            String boundary = "----SentinelSnapBoundary" + System.currentTimeMillis();
+
+            URL url = new URL(apiBase.replaceAll("/$", "") + "/guard/device-monitor/screenshot");
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(12000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                writeFormField(os, boundary, "unknown_person_id", String.valueOf(unknownPersonId));
+                writeFormField(os, boundary, "app_name", appName);
+                writeFormField(os, boundary, "package_name", pkgName);
+                writeFormField(os, boundary, "device_label", devLabel);
+                writeFormField(os, boundary, "latitude", lat);
+                writeFormField(os, boundary, "longitude", lon);
+
+                String fileHeader = "--" + boundary + "\r\n"
+                        + "Content-Disposition: form-data; name=\"file\"; filename=\"screen-snapshot.jpg\"\r\n"
+                        + "Content-Type: image/jpeg\r\n\r\n";
+                os.write(fileHeader.getBytes(StandardCharsets.UTF_8));
+                os.write(jpegBytes);
+                os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+            }
+            conn.getResponseCode();
+            conn.disconnect();
         } catch (Exception ignored) {
         }
     }

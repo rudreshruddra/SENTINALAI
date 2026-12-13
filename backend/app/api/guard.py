@@ -1556,16 +1556,8 @@ async def record_device_monitor_snapshot(
     ev_dir.mkdir(parents=True, exist_ok=True)
     fname = f"monitor-{user.id}-{uuid4().hex[:10]}.jpg"
     person = match_or_create_unknown_person(db, user, content, fname)
-    stamped = stamp_geotag_on_image(
-        content,
-        subject_label=person.label,
-        app_name=app_name,
-        device_label=device_label,
-        latitude=latitude,
-        longitude=longitude,
-    )
-    (ev_dir / fname).write_bytes(stamped)
-    save_vault_blob(db, user.id, f"evidence:{fname}", stamped, "image/jpeg")
+    (ev_dir / fname).write_bytes(content)
+    save_vault_blob(db, user.id, f"evidence:{fname}", content, "image/jpeg")
 
     inc = IntrusionIncident(
         user_id=user.id,
@@ -1575,7 +1567,7 @@ async def record_device_monitor_snapshot(
         attempts=1,
         evidence_file=fname,
         content_type="image/jpeg",
-        device_label=f"{person.label} · {device_label} (Used: {app_name})"[:160],
+        device_label=f"{person.label} · {device_label}"[:160],
         latitude=latitude[:32],
         longitude=longitude[:32],
         alarm_triggered=False,
@@ -1689,6 +1681,167 @@ async def record_device_monitor_video(
         },
     )
     return {"ok": True, "incident_id": inc.id, "unknown_person_id": person.id if person else None}
+
+
+@router.post("/device-monitor/screenshot")
+async def record_device_monitor_screenshot(
+    background: BackgroundTasks,
+    file: UploadFile = File(...),
+    unknown_person_id: int = Form(0),
+    app_name: str = Form("Screen Snapshot"),
+    package_name: str = Form(""),
+    device_label: str = Form("Android Device"),
+    latitude: str = Form(""),
+    longitude: str = Form(""),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Receives a full-phone screen screenshot captured while an unauthorized user is using any app on the device."""
+    if not _owner_setup_complete(db, user):
+        return {"ok": True, "setup_complete": False}
+    content = await file.read()
+    if not content or len(content) > MAX_EVIDENCE_BYTES:
+        raise HTTPException(400, "Invalid screenshot image")
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        content_type = "image/png" if content[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+    ext = EVIDENCE_TYPES.get(content_type, "jpg")
+
+    person = db.get(UnknownPerson, unknown_person_id) if unknown_person_id else None
+    if person and person.user_id != user.id:
+        person = None
+    if not person:
+        person = db.scalar(
+            select(UnknownPerson).where(UnknownPerson.user_id == user.id).order_by(UnknownPerson.last_seen_at.desc())
+        )
+
+    latitude, longitude = _best_gps_for_user(db, user, latitude, longitude)
+    ev_dir = Path(get_settings().evidence_dir)
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"screensnap-{user.id}-{uuid4().hex[:10]}.{ext}"
+    (ev_dir / fname).write_bytes(content)
+    save_vault_blob(db, user.id, f"evidence:{fname}", content, content_type)
+
+    if person and not person.sample_photo_file:
+        person.sample_photo_file = fname
+
+    inc = IntrusionIncident(
+        user_id=user.id,
+        unknown_person_id=person.id if person else None,
+        kind="photo",
+        app_name=f"Screenshot · {app_name}"[:120],
+        attempts=1,
+        evidence_file=fname,
+        content_type=content_type,
+        device_label=f"Mobile Screenshot ({app_name}) · {device_label}"[:160],
+        latitude=latitude[:32],
+        longitude=longitude[:32],
+        alarm_triggered=False,
+        reviewed=False,
+    )
+    db.add(inc)
+    db.commit()
+    db.refresh(inc)
+
+    guard = guard_for(db, user)
+    await record_event(
+        db,
+        user,
+        f"Mobile Screen Screenshot Saved ({person.label if person else 'Non-Owner'})",
+        "high",
+        f"Captured full-phone screen snapshot while '{app_name}' ({package_name or 'android'}) was open.",
+        background=background,
+        extra={
+            "incident_id": inc.id,
+            "unknown_person_id": person.id if person else None,
+            "stealth": bool(guard.stealth_non_owner),
+            "alarm_triggered": False,
+        },
+    )
+    return {"ok": True, "incident_id": inc.id, "unknown_person_id": person.id if person else None}
+
+
+class CreateUnknownFolderIn(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+
+
+@router.post("/unknown-users")
+def create_unknown_folder(
+    body: CreateUnknownFolderIn,
+    x_zolguard_role: str | None = Header(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _require_holder_role(x_zolguard_role)
+    label = body.label.strip()
+    existing = db.scalar(
+        select(UnknownPerson).where(UnknownPerson.user_id == user.id, UnknownPerson.label == label)
+    )
+    if existing:
+        return {"ok": True, "id": existing.id, "label": existing.label, "created": False}
+    folder = UnknownPerson(
+        user_id=user.id,
+        label=label,
+        face_signature="",
+        sample_photo_file="",
+        total_sightings=0,
+        first_seen_at=now(),
+        last_seen_at=now(),
+    )
+    db.add(folder)
+    db.commit()
+    db.refresh(folder)
+    return {"ok": True, "id": folder.id, "label": folder.label, "created": True}
+
+
+class MoveIncidentIn(BaseModel):
+    target_folder_id: int | None = None
+    new_folder_label: str = Field(default="", max_length=120)
+
+
+@router.post("/incidents/{incident_id}/move")
+def move_incident_to_folder(
+    incident_id: int,
+    body: MoveIncidentIn,
+    x_zolguard_role: str | None = Header(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    _require_holder_role(x_zolguard_role)
+    inc = db.get(IntrusionIncident, incident_id)
+    if not inc or inc.user_id != user.id:
+        raise HTTPException(404, "Snapshot not found")
+
+    target: UnknownPerson | None = None
+    if body.target_folder_id:
+        target = db.get(UnknownPerson, body.target_folder_id)
+        if not target or target.user_id != user.id:
+            raise HTTPException(404, "Destination folder not found")
+    elif body.new_folder_label.strip():
+        lbl = body.new_folder_label.strip()
+        target = db.scalar(select(UnknownPerson).where(UnknownPerson.user_id == user.id, UnknownPerson.label == lbl))
+        if not target:
+            target = UnknownPerson(
+                user_id=user.id,
+                label=lbl,
+                face_signature="",
+                sample_photo_file="",
+                total_sightings=0,
+                first_seen_at=now(),
+                last_seen_at=now(),
+            )
+            db.add(target)
+            db.flush()
+    else:
+        raise HTTPException(422, "Select a destination folder or enter a new folder name.")
+
+    inc.unknown_person_id = target.id
+    target.last_seen_at = now()
+    target.total_sightings = max(1, (target.total_sightings or 0) + 1)
+    if inc.kind == "photo" and inc.evidence_file and not target.sample_photo_file:
+        target.sample_photo_file = inc.evidence_file
+    db.commit()
+    return {"ok": True, "incident_id": inc.id, "target_folder_id": target.id, "target_label": target.label}
 
 
 @router.get("/unknown-users")

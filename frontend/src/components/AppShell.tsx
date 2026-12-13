@@ -10,6 +10,7 @@ import {
   MapPin,
   MessageSquareText,
   Radio,
+  RefreshCw,
   Settings,
   Shield,
   ShieldAlert,
@@ -21,7 +22,7 @@ import {
 import { useCallback, useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useRealtime } from '../hooks/useRealtime'
-import { notifyDevice, setConfiguredAlarmEnabled, setConfiguredAlarmSound, startAlarm } from '../lib/alarm'
+import { notifyDevice, setConfiguredAlarmEnabled, setConfiguredAlarmSound } from '../lib/alarm'
 import { api, clearSession, getStoredUser } from '../lib/api'
 import { isAndroidNativeApp, loadPersistentShieldPrefs, stopNativeBackgroundService, syncNativeBackgroundService } from '../lib/backgroundShield'
 import { GuardLockOverlay } from './GuardLockOverlay'
@@ -83,6 +84,7 @@ export function AppShell() {
   const [lockReason, setLockReason] = useState('')
   const [pendingEndHandoff, setPendingEndHandoff] = useState(false)
   const [unlockNotice, setUnlockNotice] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
   const [handoffOpen, setHandoffOpen] = useState(false)
   const [handoffSession, setHandoffSession] = useState<HandoffSession | null>(() => {
     try {
@@ -294,7 +296,6 @@ export function AppShell() {
               setGuestSession(null)
               setLockReason(data.reason || 'Device moved outside allowed range.')
               setLocked(true)
-              startAlarm()
               void notifyDevice('ZolGuard Perimeter Lock', data.reason || 'Device moved outside allowed range and was secured.')
             }
           })
@@ -367,9 +368,6 @@ export function AppShell() {
           const msg = `FACE NOT READ PROPERLY: ${data.reason || 'Guest face unclear or mismatched.'} Mobile locked immediately.`
           setLockReason(msg)
           setLocked(true)
-          if (!data.stealth) {
-            startAlarm()
-          }
           void notifyDevice('ZolGuard Biometric Lock', msg)
           void client.invalidateQueries({ queryKey: ['guard-incidents'] })
           void client.invalidateQueries({ queryKey: ['guard-logs'] })
@@ -537,9 +535,6 @@ export function AppShell() {
           sessionStorage.removeItem('sentinel_guard_unlocked')
           setLockReason(`SECURITY ERROR LOCKDOWN: ${payload.title ?? 'Critical security error detected'}`)
           setLocked(true)
-          if (payload.extra?.alarm_triggered === true) {
-            startAlarm()
-          }
         }
       }
     },
@@ -592,7 +587,6 @@ export function AppShell() {
           sessionStorage.removeItem('sentinel_guard_unlocked')
           setLockReason(reason)
           setLocked(true)
-          startAlarm()
           void notifyDevice('ZolGuard Guest Verification Lock', reason)
           void client.invalidateQueries({ queryKey: ['guard-incidents'] })
           void client.invalidateQueries({ queryKey: ['guard-logs'] })
@@ -686,6 +680,24 @@ export function AppShell() {
         </div>
 
         <div className="flex items-center gap-2 text-sm text-slate-300">
+          <button
+            type="button"
+            onClick={async () => {
+              if (refreshing) return
+              setRefreshing(true)
+              try {
+                await client.invalidateQueries()
+              } finally {
+                window.setTimeout(() => setRefreshing(false), 450)
+              }
+            }}
+            aria-label="Refresh workspace"
+            title="Refresh live alerts, photos & folders"
+            className="flex items-center gap-1 rounded-md border border-cyan/30 bg-cyan/10 px-2.5 py-1.5 text-xs font-semibold text-cyan hover:bg-cyan/20"
+          >
+            <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
           {isAdmin && !isGuestRestricted && (
             <Link
               to={inAdmin ? '/app' : '/admin'}

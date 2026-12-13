@@ -1,10 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarDays, Camera, Check, Edit3, FolderOpen, MapPin, Pencil, ShieldCheck, Trash2, UserX, Video } from 'lucide-react'
+import { CalendarDays, Camera, Check, Edit3, FolderInput, FolderOpen, FolderPlus, MapPin, Pencil, RefreshCw, ShieldCheck, Trash2, UserX, Video } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { SecureImage, SecureVideo } from '../components/SecureImage'
 import { useRealtime } from '../hooks/useRealtime'
-import { api } from '../lib/api'
+import { api, apiError } from '../lib/api'
 import { verifyDualLockIfActive } from '../lib/biometric'
 import { formatLocalDate, formatLocalDateTime, formatLocalTime } from '../lib/time'
 
@@ -52,7 +52,12 @@ export function UnknownPersons() {
   const [searchFilter, setSearchFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
   const [renamingId, setRenamingId] = useState<number | null>(null)
   const [renameText, setRenameText] = useState('')
+  const [newFolderName, setNewFolderName] = useState('')
+  const [movingItemId, setMovingItemId] = useState<number | null>(null)
+  const [moveTargetId, setMoveTargetId] = useState<string>('')
+  const [moveNewLabel, setMoveNewLabel] = useState('')
   const [bioMsg, setBioMsg] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
 
   const guardQuery = useQuery({
     queryKey: ['guard'],
@@ -102,6 +107,33 @@ export function UnknownPersons() {
       void client.invalidateQueries({ queryKey: ['guard-incidents'] })
       void client.invalidateQueries({ queryKey: ['guard-map-status'] })
     },
+  })
+
+  const createFolder = useMutation({
+    mutationFn: (label: string) => api.post('/guard/unknown-users', { label }),
+    onSuccess: () => {
+      setNewFolderName('')
+      setBioMsg('')
+      void client.invalidateQueries({ queryKey: ['unknown-users'] })
+    },
+    onError: (err) => setBioMsg(apiError(err, 'Could not create folder.')),
+  })
+
+  const moveIncident = useMutation({
+    mutationFn: ({ incidentId, targetFolderId, newLabel }: { incidentId: number; targetFolderId?: number; newLabel?: string }) =>
+      api.post(`/guard/incidents/${incidentId}/move`, {
+        target_folder_id: targetFolderId || null,
+        new_folder_label: newLabel || '',
+      }),
+    onSuccess: () => {
+      setMovingItemId(null)
+      setMoveTargetId('')
+      setMoveNewLabel('')
+      setBioMsg('')
+      void client.invalidateQueries({ queryKey: ['unknown-users'] })
+      void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+    },
+    onError: (err) => setBioMsg(apiError(err, 'Could not move snapshot.')),
   })
 
   const renameFolder = useMutation({
@@ -220,7 +252,22 @@ export function UnknownPersons() {
             <strong>Subject 2</strong>, …). If the same individual returns later, their captured snapshots and screen activity videos are grouped cleanly by date inside their dedicated folder.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={async () => {
+              setRefreshing(true)
+              try {
+                await client.invalidateQueries({ queryKey: ['unknown-users'] })
+                await client.invalidateQueries({ queryKey: ['guard-incidents'] })
+              } finally {
+                window.setTimeout(() => setRefreshing(false), 450)
+              }
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-cyan/40 bg-cyan/10 px-3 py-1.5 font-semibold text-cyan hover:bg-cyan/20"
+          >
+            <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} /> Refresh
+          </button>
           {([
             ['all', 'Photos & Videos'],
             ['photos', 'Photos Only'],
@@ -239,6 +286,30 @@ export function UnknownPersons() {
           ))}
         </div>
       </div>
+
+      {/* Create Custom Folder */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (newFolderName.trim()) createFolder.mutate(newFolderName.trim())
+        }}
+        className="glass flex flex-wrap items-center gap-2 rounded-xl p-3.5"
+      >
+        <FolderPlus size={17} className="text-lime shrink-0" />
+        <input
+          placeholder="Create new folder (e.g. Room Monitor, Office, Brother)..."
+          value={newFolderName}
+          onChange={(e) => setNewFolderName(e.target.value)}
+          className="flex-1 min-w-[200px] text-xs"
+        />
+        <button
+          type="submit"
+          disabled={!newFolderName.trim() || createFolder.isPending}
+          className="inline-flex items-center gap-1.5 rounded-md bg-lime px-3.5 py-2 text-xs font-bold text-ink disabled:opacity-50"
+        >
+          <FolderPlus size={14} /> {createFolder.isPending ? 'Creating...' : 'Create Folder'}
+        </button>
+      </form>
 
       {/* Folder Cards */}
       {bioMsg && (
@@ -442,10 +513,7 @@ export function UnknownPersons() {
                             <span className="font-semibold text-amber-300">{item.folderLabel}</span>
                             <span className="text-[11px] text-slate-400">{formatLocalTime(item.created_at)}</span>
                           </div>
-                          <p className="text-xs text-slate-300">
-                            {item.app_name ? `App used: ${item.app_name}` : item.device_label}
-                          </p>
-                          <div className="flex items-center justify-between pt-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
                             {item.latitude && item.longitude ? (
                               <a
                                 href={`https://maps.google.com/?q=${item.latitude},${item.longitude}`}
@@ -456,16 +524,65 @@ export function UnknownPersons() {
                                 <MapPin size={12} /> GPS Location
                               </a>
                             ) : (
-                              <span className="text-[11px] text-slate-500">No GPS</span>
+                              <span className="text-[11px] text-slate-500">Captured Proof</span>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => deleteIncident.mutate(item.id)}
-                              className="inline-flex items-center gap-1 rounded border border-white/10 px-2 py-1 text-[11px] text-slate-300 hover:border-coral/40 hover:text-coral"
-                            >
-                              <Trash2 size={11} /> Delete
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMovingItemId(movingItemId === item.id ? null : item.id)
+                                  setMoveTargetId('')
+                                  setMoveNewLabel('')
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-cyan/35 bg-cyan/10 px-2 py-1 text-[11px] text-cyan hover:bg-cyan/20"
+                              >
+                                <FolderInput size={11} /> Move
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteIncident.mutate(item.id)}
+                                className="inline-flex items-center gap-1 rounded border border-white/10 px-2 py-1 text-[11px] text-slate-300 hover:border-coral/40 hover:text-coral"
+                              >
+                                <Trash2 size={11} /> Delete
+                              </button>
+                            </div>
                           </div>
+                          {movingItemId === item.id && (
+                            <div className="space-y-2 rounded-md border border-cyan/30 bg-black/40 p-2 text-xs">
+                              <select
+                                value={moveTargetId}
+                                onChange={(e) => setMoveTargetId(e.target.value)}
+                                className="w-full rounded border border-white/15 bg-ink px-2 py-1 text-[11px]"
+                              >
+                                <option value="">Select target folder...</option>
+                                {folders.map((f) => (
+                                  <option key={f.id} value={String(f.id)}>
+                                    {f.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                placeholder="Or create new folder..."
+                                value={moveNewLabel}
+                                onChange={(e) => setMoveNewLabel(e.target.value)}
+                                className="w-full text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={(!moveTargetId && !moveNewLabel.trim()) || moveIncident.isPending}
+                                onClick={() =>
+                                  moveIncident.mutate({
+                                    incidentId: item.id,
+                                    targetFolderId: moveTargetId ? Number(moveTargetId) : undefined,
+                                    newLabel: moveNewLabel.trim(),
+                                  })
+                                }
+                                className="w-full rounded bg-cyan px-2 py-1 text-[11px] font-bold text-ink disabled:opacity-50"
+                              >
+                                {moveIncident.isPending ? 'Moving...' : 'Confirm Move'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -494,10 +611,7 @@ export function UnknownPersons() {
                             <span className="font-semibold text-lime">{item.folderLabel}</span>
                             <span className="text-[11px] text-slate-400">{formatLocalTime(item.created_at)}</span>
                           </div>
-                          <p className="text-xs text-slate-300">
-                            {item.app_name ? `Screen activity (${item.app_name})` : item.device_label}
-                          </p>
-                          <div className="flex items-center justify-between pt-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1">
                             {item.latitude && item.longitude ? (
                               <a
                                 href={`https://maps.google.com/?q=${item.latitude},${item.longitude}`}
@@ -508,16 +622,65 @@ export function UnknownPersons() {
                                 <MapPin size={12} /> GPS Location
                               </a>
                             ) : (
-                              <span className="text-[11px] text-slate-500">No GPS</span>
+                              <span className="text-[11px] text-slate-500">Screen Video</span>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => deleteIncident.mutate(item.id)}
-                              className="inline-flex items-center gap-1 rounded border border-white/10 px-2 py-1 text-[11px] text-slate-300 hover:border-coral/40 hover:text-coral"
-                            >
-                              <Trash2 size={11} /> Delete
-                            </button>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMovingItemId(movingItemId === item.id ? null : item.id)
+                                  setMoveTargetId('')
+                                  setMoveNewLabel('')
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-cyan/35 bg-cyan/10 px-2 py-1 text-[11px] text-cyan hover:bg-cyan/20"
+                              >
+                                <FolderInput size={11} /> Move
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteIncident.mutate(item.id)}
+                                className="inline-flex items-center gap-1 rounded border border-white/10 px-2 py-1 text-[11px] text-slate-300 hover:border-coral/40 hover:text-coral"
+                              >
+                                <Trash2 size={11} /> Delete
+                              </button>
+                            </div>
                           </div>
+                          {movingItemId === item.id && (
+                            <div className="space-y-2 rounded-md border border-cyan/30 bg-black/40 p-2 text-xs">
+                              <select
+                                value={moveTargetId}
+                                onChange={(e) => setMoveTargetId(e.target.value)}
+                                className="w-full rounded border border-white/15 bg-ink px-2 py-1 text-[11px]"
+                              >
+                                <option value="">Select target folder...</option>
+                                {folders.map((f) => (
+                                  <option key={f.id} value={String(f.id)}>
+                                    {f.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                placeholder="Or create new folder..."
+                                value={moveNewLabel}
+                                onChange={(e) => setMoveNewLabel(e.target.value)}
+                                className="w-full text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={(!moveTargetId && !moveNewLabel.trim()) || moveIncident.isPending}
+                                onClick={() =>
+                                  moveIncident.mutate({
+                                    incidentId: item.id,
+                                    targetFolderId: moveTargetId ? Number(moveTargetId) : undefined,
+                                    newLabel: moveNewLabel.trim(),
+                                  })
+                                }
+                                className="w-full rounded bg-cyan px-2 py-1 text-[11px] font-bold text-ink disabled:opacity-50"
+                              >
+                                {moveIncident.isPending ? 'Moving...' : 'Confirm Move'}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>

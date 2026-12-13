@@ -67,6 +67,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         boolean autoGpsIntruder = call.getBoolean("autoGpsOnIntruder", prefs.getBoolean(SentinelGuardService.KEY_AUTO_GPS_INTRUDER, true));
         boolean liveAppMonitor = call.getBoolean("liveAppMonitor", prefs.getBoolean(SentinelGuardService.KEY_LIVE_APP_MONITOR, true));
         boolean screenRecordEnabled = call.getBoolean("screenRecordEnabled", prefs.getBoolean(SentinelGuardService.KEY_SCREEN_RECORD_ENABLED, false));
+        boolean autoScreenshot = call.getBoolean("autoScreenshot", prefs.getBoolean(SentinelGuardService.KEY_AUTO_SCREENSHOT, true));
         String monitorCamera = call.getString("monitorCamera", prefs.getString(SentinelGuardService.KEY_MONITOR_CAMERA, "front"));
         String apiBase = call.getString("apiBase", prefs.getString(SentinelGuardService.KEY_API_BASE, ""));
         String token = call.getString("token", prefs.getString(SentinelGuardService.KEY_TOKEN, ""));
@@ -77,6 +78,7 @@ public class SentinelBackgroundPlugin extends Plugin {
                 .putBoolean(SentinelGuardService.KEY_AUTO_GPS_INTRUDER, autoGpsIntruder)
                 .putBoolean(SentinelGuardService.KEY_LIVE_APP_MONITOR, liveAppMonitor)
                 .putBoolean(SentinelGuardService.KEY_SCREEN_RECORD_ENABLED, screenRecordEnabled)
+                .putBoolean(SentinelGuardService.KEY_AUTO_SCREENSHOT, autoScreenshot)
                 .putString(SentinelGuardService.KEY_MONITOR_CAMERA, monitorCamera != null ? monitorCamera : "front")
                 .putString(SentinelGuardService.KEY_API_BASE, apiBase != null ? apiBase : "")
                 .putString(SentinelGuardService.KEY_TOKEN, token != null ? token : "")
