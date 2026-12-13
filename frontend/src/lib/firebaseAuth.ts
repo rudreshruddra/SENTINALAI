@@ -57,6 +57,26 @@ function ensureInit(fb: FirebaseCompatGlobal, cfg: FirebaseWebConfig) {
 }
 
 export async function signInWithGooglePicker(cfg: FirebaseWebConfig): Promise<{ idToken: string; email: string; displayName: string }> {
+  if (Capacitor.isNativePlatform()) {
+    await FirebaseAuthentication.signOut().catch(() => {})
+    let res
+    try {
+      res = await FirebaseAuthentication.signInWithGoogle({ useCredentialManager: true })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || '')
+      if (/cancel|dismiss/i.test(msg)) throw err
+      res = await FirebaseAuthentication.signInWithGoogle({ useCredentialManager: false })
+    }
+    const { token } = await FirebaseAuthentication.getIdToken({ forceRefresh: true })
+    if (!token) {
+      throw new Error('Could not complete Google Sign-In on this device.')
+    }
+    return {
+      idToken: token,
+      email: res.user?.email || '',
+      displayName: res.user?.displayName || '',
+    }
+  }
   const fb = await loadFirebaseCompat()
   if (!fb || !fb.auth.GoogleAuthProvider) {
     throw new Error('Google Sign-In library is unavailable.')

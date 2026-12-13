@@ -12,7 +12,7 @@ const config: CapacitorConfig = {
   android: { allowMixedContent: true },
   plugins: {
     FirebaseAuthentication: {
-      providers: ['phone'],
+      providers: ['phone', 'google.com'],
     },
   },
 }

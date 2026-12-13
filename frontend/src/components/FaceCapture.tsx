@@ -3,6 +3,8 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { SecureImage } from './SecureImage'
 
+const TRANSPARENT_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+
 export function FaceCapture({
   previewUrl,
   onCapture,
@@ -20,6 +22,7 @@ export function FaceCapture({
   const stream = useRef<MediaStream | null>(null)
 
   const stopCamera = () => {
+    ;(window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen = false
     stream.current?.getTracks().forEach((t) => t.stop())
     stream.current = null
     if (video.current) video.current.srcObject = null
@@ -34,6 +37,20 @@ export function FaceCapture({
   useEffect(() => {
     if (!open) return
     let cancelled = false
+    ;(window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen = true
+    let readyPoll: number | null = null
+
+    async function acquireStream(): Promise<MediaStream> {
+      try {
+        return await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: facing }, width: { ideal: 960 }, height: { ideal: 960 } },
+          audio: false,
+        })
+      } catch {
+        return await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+      }
+    }
+
     async function start() {
       setError('')
       setReady(false)
@@ -41,15 +58,17 @@ export function FaceCapture({
         setError('Live camera is not supported in this browser or WebView.')
         return
       }
+      // Give Android WebView 120ms to release any background camera session cleanly
+      await new Promise((r) => window.setTimeout(r, 120))
+      if (cancelled) return
       try {
         let nextStream: MediaStream
         try {
-          nextStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: facing }, width: { ideal: 960 }, height: { ideal: 960 } },
-            audio: false,
-          })
+          nextStream = await acquireStream()
         } catch {
-          nextStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+          await new Promise((r) => window.setTimeout(r, 350))
+          if (cancelled) return
+          nextStream = await acquireStream()
         }
         if (cancelled) {
           nextStream.getTracks().forEach((t) => t.stop())
@@ -58,15 +77,26 @@ export function FaceCapture({
         stream.current = nextStream
         if (video.current) {
           video.current.srcObject = nextStream
-          await video.current.play()
+          await video.current.play().catch(() => {})
+          readyPoll = window.setInterval(() => {
+            const v = video.current
+            if (!cancelled && v && v.videoWidth > 0 && v.readyState >= 2) {
+              setReady(true)
+              if (readyPoll !== null) {
+                clearInterval(readyPoll)
+                readyPoll = null
+              }
+            }
+          }, 150)
         }
       } catch {
-        if (!cancelled) setError(`Camera permission was denied or no ${facing === 'user' ? 'front' : 'back'} camera is available.`)
+        if (!cancelled) setError(`Camera permission was denied or ${facing === 'user' ? 'front' : 'back'} camera is temporarily busy. Tap Switch or Retry.`)
       }
     }
     void start()
     return () => {
       cancelled = true
+      if (readyPoll !== null) clearInterval(readyPoll)
       stopCamera()
     }
   }, [open, facing])
@@ -165,20 +195,33 @@ export function FaceCapture({
               <p className="mt-1 text-xs text-slate-400">
                 Ask the person requesting access to look directly into the front camera, then tap Capture Face.
               </p>
-              <div className="relative mt-4 overflow-hidden rounded-lg bg-black">
+              <div className="relative mt-4 overflow-hidden rounded-lg bg-[#0b0f14]">
                 <video
                   ref={video}
+                  poster={TRANSPARENT_POSTER}
                   autoPlay
                   muted
                   playsInline
-                  onLoadedMetadata={() => setReady(true)}
-                  className="aspect-square max-h-[55vh] w-full object-cover"
+                  controls={false}
+                  onLoadedMetadata={() => {
+                    if (video.current && video.current.videoWidth > 0) setReady(true)
+                  }}
+                  onLoadedData={() => setReady(true)}
+                  onCanPlay={() => setReady(true)}
+                  onPlaying={() => setReady(true)}
+                  className="aspect-square max-h-[55vh] w-full bg-[#0b0f14] object-cover"
                 />
+                {!ready && !error && (
+                  <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0b0f14] text-xs text-slate-300">
+                    <RefreshCw size={24} className="animate-spin text-cyan" />
+                    <span>Initializing {facing === 'user' ? 'front' : 'back'} camera...</span>
+                  </div>
+                )}
                 <div className="pointer-events-none absolute inset-0 grid place-items-center">
                   <div className="h-44 w-44 rounded-full border-2 border-dashed border-cyan/70" />
                 </div>
               </div>
-              {!ready && !error && <p className="mt-3 text-xs text-slate-400">Starting {facing === 'user' ? 'front' : 'back'} camera...</p>}
+              {!ready && !error && <p className="mt-3 text-xs text-slate-400">Warming up live feed...</p>}
               {error && (
                 <div className="mt-3 flex items-start gap-2 rounded-md border border-coral/40 bg-coral/10 p-3 text-xs text-coral">
                   <AlertCircle size={15} className="mt-0.5 shrink-0" />

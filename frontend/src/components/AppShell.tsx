@@ -297,7 +297,7 @@ export function AppShell() {
     if (!guestSession || locked) return
     let cancelled = false
     const verifyGuestFace = async () => {
-      if (cancelled || !navigator.mediaDevices?.getUserMedia) return
+      if (cancelled || !navigator.mediaDevices?.getUserMedia || (window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen) return
       let stream: MediaStream | null = null
       try {
         stream = await navigator.mediaDevices.getUserMedia({
@@ -378,7 +378,7 @@ export function AppShell() {
     let stopped = false
     let useBackNext = false
     const checkFaceInsideApp = async () => {
-      if (stopped || document.visibilityState !== 'visible' || locked) return
+      if (stopped || document.visibilityState !== 'visible' || locked || (window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen) return
       if (!navigator.mediaDevices?.getUserMedia) return
       const currentPrefs = loadPersistentShieldPrefs()
       const mode = currentPrefs.monitorCamera || 'front'

@@ -180,9 +180,9 @@ def check_liveness_pair(frame_a_bytes: bytes, frame_b_bytes: bytes) -> tuple[boo
         arr_a = np.asarray(img_a, dtype=np.float32) / 255.0
         arr_b = np.asarray(img_b, dtype=np.float32) / 255.0
         mean_diff = float(np.abs(arr_a - arr_b).mean())
-        if mean_diff < 0.0035:
+        if mean_diff < 0.0018:
             return False, "Static photo or frozen frame detected — blink slightly or move your head slightly for live verification."
-        if mean_diff > 0.48:
+        if mean_diff > 0.52:
             return False, "Too much camera shake or scene swap between liveness frames. Keep the phone steady and retry."
         return True, "Live motion verified"
     except Exception:

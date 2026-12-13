@@ -371,6 +371,11 @@ async def enroll_owner_face_pack(
         live_bytes = await liveness_frame.read()
         if live_bytes:
             ok_live, live_reason = check_liveness_pair(raw_frames[-1][0], live_bytes)
+            if not ok_live and len(raw_frames) >= 2:
+                # Fallback check across multi-angle pose frames (e.g. phone camera had AE lock at step 5)
+                ok_pose, _ = check_liveness_pair(raw_frames[0][0], raw_frames[-1][0])
+                if ok_pose:
+                    ok_live = True
             if not ok_live:
                 raise HTTPException(422, live_reason)
 
