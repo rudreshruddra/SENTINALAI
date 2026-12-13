@@ -514,7 +514,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
                   value={code}
                   onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                   placeholder="000000"
-                  className="pr-10 font-mono tracking-[0.22em] placeholder:tracking-normal"
+                  className={`pr-10 font-mono ${code ? 'tracking-[0.22em]' : 'tracking-normal'}`}
                 />
                 <KeyRound size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
               </div>
@@ -679,7 +679,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
                       placeholder="Enter 6-digit OTP"
                       value={tryOtpCode}
                       onChange={(e) => setTryOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      className="pr-10 font-mono tracking-[0.22em] placeholder:tracking-normal"
+                      className={`pr-10 font-mono ${tryOtpCode ? 'tracking-[0.22em]' : 'tracking-normal'}`}
                     />
                     <div className="flex items-center justify-between text-xs">
                       <button
@@ -737,7 +737,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
                       placeholder="Enter 6-digit Email OTP"
                       value={tryOtpCode}
                       onChange={(e) => setTryOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      className="pr-10 font-mono tracking-[0.22em] placeholder:tracking-normal"
+                      className={`pr-10 font-mono ${tryOtpCode ? 'tracking-[0.22em]' : 'tracking-normal'}`}
                     />
                     <div className="flex justify-start text-xs">
                       <button

@@ -54,17 +54,18 @@ def _parse_sender(raw: str, default_name: str) -> tuple[str, str]:
     return default_name, (raw or "").strip()
 
 
-def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str,
-               attachments: list[tuple[str, bytes, str]] | None = None) -> bool:
-    """Send an email via Brevo HTTPS API, Resend HTTPS API, or SMTP.
+def send_email_detailed(to: list[str] | str, subject: str, html_body: str, text_body: str,
+                        attachments: list[tuple[str, bytes, str]] | None = None) -> tuple[bool, str]:
+    """Send an email via Brevo HTTPS API, Resend HTTPS API, or SMTP. Returns (ok, detail).
     Falls back to writing a local .eml outbox file in development."""
     settings = get_settings()
     recipients = sorted({address.strip() for address in ([to] if isinstance(to, str) else to) if address and address.strip()})
     if not recipients:
-        return False
+        return False, "No recipient email address."
 
     full_subject = f"[{settings.app_name}] {subject}"
     from_raw = settings.effective_from or f"{settings.app_name} <no-reply@sentinelai.local>"
+    last_error = ""
 
     # 1. Brevo HTTPS Email API (works reliably on Render Free Plan without SMTP port blocks)
     if settings.brevo_api_key and settings.effective_from:
@@ -90,9 +91,11 @@ def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str
             )
             if 200 <= resp.status_code < 300:
                 logger.info("Brevo email '%s' sent to %s", subject, recipients)
-                return True
+                return True, "sent"
+            last_error = f"Mail provider rejected delivery ({resp.status_code}): {resp.text[:160]}"
             logger.error("Brevo email failed (%s): %s", resp.status_code, resp.text[:300])
         except Exception as error:
+            last_error = f"Mail provider request failed: {error}"
             logger.error("Brevo delivery error for '%s': %s", subject, error)
 
     # 2. Resend HTTPS Email API
@@ -119,9 +122,11 @@ def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str
             )
             if 200 <= resp.status_code < 300:
                 logger.info("Resend email '%s' sent to %s", subject, recipients)
-                return True
+                return True, "sent"
+            last_error = f"Mail relay error ({resp.status_code}): {resp.text[:160]}"
             logger.error("Resend email failed (%s): %s", resp.status_code, resp.text[:300])
         except Exception as error:
+            last_error = f"Mail relay request failed: {error}"
             logger.error("Resend delivery error for '%s': %s", subject, error)
 
     # 3. Standard SMTP fallback
@@ -147,8 +152,9 @@ def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str
                     if settings.smtp_user: client.login(settings.smtp_user, settings.smtp_password)
                     client.send_message(message)
             logger.info("SMTP email '%s' sent to %s", subject, recipients)
-            return True
+            return True, "sent"
         except Exception as error:
+            last_error = f"SMTP delivery failed: {error}"
             logger.error("SMTP delivery failed for '%s': %s", subject, error)
 
     outbox = Path(settings.outbox_dir)
@@ -156,4 +162,10 @@ def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     (outbox / f"{stamp}.eml").write_bytes(bytes(message))
     logger.warning("Email provider not configured/failed: email '%s' for %s saved to %s", subject, recipients, outbox)
-    return False
+    return False, last_error or "Email provider not configured."
+
+
+def send_email(to: list[str] | str, subject: str, html_body: str, text_body: str,
+               attachments: list[tuple[str, bytes, str]] | None = None) -> bool:
+    ok, _ = send_email_detailed(to, subject, html_body, text_body, attachments)
+    return ok

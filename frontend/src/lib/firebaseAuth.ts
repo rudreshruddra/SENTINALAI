@@ -68,6 +68,9 @@ export async function signInWithGooglePicker(cfg: FirebaseWebConfig): Promise<{ 
   }
 }
 
+let activeRecaptcha: { clear?: () => void } | null = null
+let recaptchaSeq = 0
+
 export async function sendFirebasePhoneSms(
   cfg: FirebaseWebConfig,
   e164Phone: string,
@@ -78,15 +81,30 @@ export async function sendFirebasePhoneSms(
     throw new Error('SMS verification service is currently unavailable. Use Email OTP instead.')
   }
   ensureInit(fb, cfg)
+  try {
+    activeRecaptcha?.clear?.()
+  } catch {
+    // ignore cleanup error
+  }
+  activeRecaptcha = null
   const host = document.getElementById(recaptchaContainerId)
-  if (host) host.innerHTML = ''
-  const verifier = new fb.auth.RecaptchaVerifier(recaptchaContainerId, { size: 'invisible' })
+  const freshId = `${recaptchaContainerId}-${++recaptchaSeq}`
+  if (host) {
+    host.innerHTML = `<div id="${freshId}"></div>`
+  }
+  const verifier = new fb.auth.RecaptchaVerifier(host ? freshId : recaptchaContainerId, { size: 'invisible' })
+  activeRecaptcha = verifier as { clear?: () => void }
   return await fb.auth().signInWithPhoneNumber(e164Phone, verifier)
 }
 
 export function cleanSmsError(err: unknown, fallback = 'Could not send SMS OTP. Try Email OTP below.'): string {
   const raw = err instanceof Error ? err.message : String(err || '')
-  const stripped = raw.replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?/gi, '').trim()
+  if (/unauthorized-domain/i.test(raw)) {
+    return 'SMS verification is not authorized on this app origin yet. Open the web app or verify via Email OTP below.'
+  }
+  if (/invalid-app-credential|captcha-check-failed|missing-client-identifier/i.test(raw)) {
+    return 'SMS security check could not run inside this mobile view. Please use "Verify & Link Phone via Email OTP" below.'
+  }
   if (/operation-not-allowed/i.test(raw) || /region/i.test(raw)) {
     return 'SMS OTP is not active for this country code yet. Use Email OTP below or contact support.'
   }
@@ -95,6 +113,10 @@ export function cleanSmsError(err: unknown, fallback = 'Could not send SMS OTP. 
   }
   if (/invalid-phone-number/i.test(raw)) {
     return 'Enter a valid mobile number with your country code.'
+  }
+  const stripped = raw.replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?/gi, '').trim()
+  if (!stripped || /^error$/i.test(stripped)) {
+    return 'SMS OTP could not be sent from this device view. Tap "Verify & Link Phone via Email OTP" right below.'
   }
   return stripped || fallback
 }

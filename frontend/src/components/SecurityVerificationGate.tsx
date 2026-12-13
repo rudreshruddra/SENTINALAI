@@ -89,7 +89,7 @@ export function SecurityVerificationGate({
       setPhone(data.phone || formattedCheck.e164)
       setPhoneStep('email_otp')
       setResendLeft(45)
-      setInfo(`Sent a 6-digit phone-link OTP to your verified email (${email}).`)
+      setInfo(`Sent a 6-digit phone-link OTP to ${email}. Check Inbox AND Spam / All Mail.`)
     },
     onError: (err) => setError(err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not send phone-link OTP.')),
   })
@@ -224,7 +224,7 @@ export function SecurityVerificationGate({
                 placeholder="Enter 6-digit Email OTP"
                 value={emailCode}
                 onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                className="pr-10 font-mono tracking-[0.22em] placeholder:tracking-normal"
+                className={`pr-10 font-mono ${emailCode ? 'tracking-[0.22em]' : 'tracking-normal'}`}
               />
               <KeyRound size={15} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
             </div>
@@ -303,7 +303,7 @@ export function SecurityVerificationGate({
                     placeholder={phoneStep === 'sms_otp' ? 'Enter 6-digit SMS OTP' : 'Enter 6-digit Email OTP'}
                     value={phoneCode}
                     onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className="pr-10 font-mono tracking-[0.22em] placeholder:tracking-normal"
+                    className={`pr-10 font-mono ${phoneCode ? 'tracking-[0.22em]' : 'tracking-normal'}`}
                   />
                   <KeyRound size={15} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
                 </div>

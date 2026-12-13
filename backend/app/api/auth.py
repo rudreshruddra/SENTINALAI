@@ -13,7 +13,7 @@ from app.core.security import (create_token, current_user, enforce_password_poli
                                verify_password)
 from app.database import get_db
 from app.models import EmailCode, GuardSettings, NotificationPreference, User, UserBiometricCredential, UserProfile
-from app.services.email import alert_email, code_email, send_email
+from app.services.email import alert_email, code_email, send_email, send_email_detailed
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -129,7 +129,12 @@ def issue_code(db: Session, user: User, purpose: str, background: BackgroundTask
         html_body, text_body = code_email("Reset your password", f"Hi {user.full_name}, we received a request to reset your SentinelAI password. Enter this code in the app to choose a new password.", code, CODE_MINUTES)
         subject = "Your password reset code"
     settings = get_settings()
-    background.add_task(send_email, user.email, subject, html_body, text_body)
+    if settings.smtp_configured:
+        ok_sent, send_detail = send_email_detailed(user.email, subject, html_body, text_body)
+        if not ok_sent:
+            raise HTTPException(502, f"Could not deliver OTP email right now ({send_detail}).")
+    else:
+        background.add_task(send_email, user.email, subject, html_body, text_body)
     response = {"delivery": "email" if settings.smtp_configured else "outbox"}
     if not settings.smtp_configured:
         # Development fallback only: there is no mail server, so surface the code to keep the flow testable.
