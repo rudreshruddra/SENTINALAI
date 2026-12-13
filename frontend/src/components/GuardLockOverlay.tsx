@@ -358,18 +358,23 @@ export function GuardLockOverlay({
     try {
       const acquired = await acquireStream()
       if (acquired && videoRef.current) {
-        const canvas = document.createElement('canvas')
-        canvas.width = videoRef.current.videoWidth || 480
-        canvas.height = videoRef.current.videoHeight || 480
-        canvas.getContext('2d')?.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height)
-        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85))
-        if (acquired.temporary) acquired.stream.getTracks().forEach((t) => t.stop())
-        if (blob && blob.size > 0) {
-          form.append('file', new File([blob], 'duress.jpg', { type: 'image/jpeg' }))
+        for (let i = 0; i < 10 && (!videoRef.current.videoWidth || videoRef.current.readyState < 2); i++) {
+          await new Promise((r) => setTimeout(r, 50))
         }
+        if (videoRef.current.videoWidth > 0) {
+          const canvas = document.createElement('canvas')
+          canvas.width = videoRef.current.videoWidth
+          canvas.height = videoRef.current.videoHeight
+          canvas.getContext('2d')?.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height)
+          const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85))
+          if (blob && blob.size > 0) {
+            form.append('file', new File([blob], 'duress.jpg', { type: 'image/jpeg' }))
+          }
+        }
+        if (acquired.temporary) acquired.stream.getTracks().forEach((t) => t.stop())
       }
     } catch { /* ignore camera error */ }
-    await api.post('/guard/duress-beacon', form).catch(() => {})
+    void api.post('/guard/duress-beacon', form).catch(() => {})
   }, [acquireStream])
 
   const submitPin = async (entered: string, startHandoff = false) => {
@@ -381,10 +386,10 @@ export function GuardLockOverlay({
       const { data } = await api.post<UnlockResponse>('/guard/unlock', { pin: entered, device_label: deviceLabel })
       setPin('')
       if (data.result === 'duress') {
+        await sendSilentDuressBeacon()
         stopAlarm()
         setAlarmOn(false)
         setAttempts(0)
-        void sendSilentDuressBeacon()
         onUnlocked({ actor: 'Owner', result: 'owner', logId: data.log_id })
       } else if (data.result === 'owner' || data.result === 'granted') {
         if (data.result === 'owner' && dualLockRequired && bioAvailable) {

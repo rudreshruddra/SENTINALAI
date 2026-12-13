@@ -32,6 +32,9 @@ class PinIn(BaseModel):
 class VerifyMasterPinIn(BaseModel):
     pin: str = Field(min_length=4, max_length=8)
 
+class PasswordConfirmIn(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
+
 class GuardSettingsIn(BaseModel):
     enabled: bool
     photo_after: int = Field(ge=1, le=10)
@@ -304,6 +307,8 @@ def set_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depen
         msg = "Incorrect account password or current Master Security PIN." if guard.pin_hash else "Your account password is incorrect."
         raise HTTPException(400, msg)
     require_digits(body.pin)
+    if guard.duress_pin_hash and verify_password(body.pin, guard.duress_pin_hash):
+        raise HTTPException(409, "This PIN is currently set as your Duress Trap PIN. Choose a different Master PIN or disable Duress PIN first.")
     if any(verify_password(body.pin, grant.pin_hash) for grant in active_grants(db, user)):
         raise HTTPException(409, "This PIN is already assigned to an Authorized Guest. Choose a different Master PIN.")
     guard.pin_hash = hash_password(body.pin); guard.failed_streak = 0; guard.updated_at = now()
@@ -319,15 +324,23 @@ def set_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depen
 @router.post("/duress-pin")
 def set_duress_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
     guard = guard_for(db, user)
-    if not _verify_owner_credential(user, guard, body.password, body.current_pin):
-        msg = "Incorrect account password or current Master Security PIN." if guard.pin_hash else "Your account password is incorrect."
-        raise HTTPException(400, msg)
+    if not body.password or not verify_password(body.password, user.password_hash):
+        raise HTTPException(400, "Your account password is incorrect.")
     require_digits(body.pin)
     if guard.pin_hash and verify_password(body.pin, guard.pin_hash):
         raise HTTPException(409, "Duress PIN must be different from your Master Security PIN.")
     if any(verify_password(body.pin, grant.pin_hash) for grant in active_grants(db, user)):
         raise HTTPException(409, "Duress PIN cannot match an Authorized Guest PIN.")
     guard.duress_pin_hash = hash_password(body.pin); guard.updated_at = now()
+    db.commit()
+    return guard_payload(guard)
+
+@router.post("/duress-pin/disable")
+def disable_duress_pin(body: PasswordConfirmIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    guard = guard_for(db, user)
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(400, "Your account password is incorrect.")
+    guard.duress_pin_hash = ""; guard.updated_at = now()
     db.commit()
     return guard_payload(guard)
 
@@ -1146,10 +1159,10 @@ async def upload_log_face(
     similarity = 1.0
     if log.outcome == "owner":
         profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
-        if profile and profile.face_signature:
+        if profile and (profile.face_signature or profile.face_signatures_json):
             live_sig = compute_face_signature(data)
-            similarity = face_similarity(live_sig, profile.face_signature)
-            if not is_same_face(live_sig, profile.face_signature) and similarity < 0.45:
+            similarity = match_face_gallery(live_sig, profile.face_signatures_json or "", profile.face_signature or "")
+            if similarity < 0.42:
                 owner_mismatch = True
                 mismatch = True
                 pct = round(similarity * 100)
@@ -1263,7 +1276,7 @@ async def duress_beacon(background: BackgroundTasks, file: UploadFile | None = F
             filename = f"duress-{user.id}-{uuid4().hex}.{EVIDENCE_TYPES[content_type]}"
             (folder / filename).write_bytes(data)
             attachments = [(filename, data, content_type)]
-    incident = IntrusionIncident(user_id=user.id, kind="photo", attempts=0, evidence_file=filename, content_type=content_type,
+    incident = IntrusionIncident(user_id=user.id, kind="photo" if filename else "attempt", attempts=0, evidence_file=filename, content_type=content_type,
                                  device_label=device_label[:160], latitude=latitude[:32], longitude=longitude[:32], alarm_triggered=False)
     db.add(incident); db.commit(); db.refresh(incident)
     maps = f" Location: https://maps.google.com/?q={latitude},{longitude}" if latitude and longitude else ""

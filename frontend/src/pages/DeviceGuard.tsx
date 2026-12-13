@@ -261,10 +261,8 @@ export function DeviceGuard() {
 
   const setDuressMutation = useMutation({
     mutationFn: () => {
-      const cred = duressPassword.trim()
       return api.post('/guard/duress-pin', {
-        password: cred,
-        current_pin: /^\d{4,8}$/.test(cred) ? cred : undefined,
+        password: duressPassword,
         pin: duressPin,
       })
     },
@@ -275,6 +273,17 @@ export function DeviceGuard() {
       void client.invalidateQueries({ queryKey: ['guard'] })
     },
     onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Could not save Duress Trap PIN.') }),
+  })
+
+  const disableDuressMutation = useMutation({
+    mutationFn: () => api.post('/guard/duress-pin/disable', { password: duressPassword }),
+    onSuccess: () => {
+      setDuressPassword('')
+      setDuressPin('')
+      setFeedback({ kind: 'ok', text: 'Duress Trap PIN disabled. Only your single Master Security PIN now unlocks as Owner.' })
+      void client.invalidateQueries({ queryKey: ['guard'] })
+    },
+    onError: (err) => setFeedback({ kind: 'err', text: apiError(err, 'Enter your account password to disable Duress PIN.') }),
   })
 
   const uploadOwnerFace = useMutation({
@@ -753,7 +762,7 @@ export function DeviceGuard() {
             </div>
 
             <div className="mt-4 border-t border-white/10 pt-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-semibold text-lime">NEW: DURESS TRAP PIN (SILENT BEACON)</p>
                 {draft.duress_configured && (
                   <span className="rounded-full bg-lime/15 px-2 py-0.5 text-[10px] font-semibold text-lime">ACTIVE</span>
@@ -765,7 +774,7 @@ export function DeviceGuard() {
               <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
                 <input
                   type="password"
-                  placeholder={draft.configured ? 'Master PIN or Password' : 'Account password'}
+                  placeholder="Account password"
                   value={duressPassword}
                   onChange={(e) => setDuressPassword(e.target.value)}
                 />
@@ -785,6 +794,16 @@ export function DeviceGuard() {
                   {setDuressMutation.isPending ? 'Saving...' : 'Save Duress PIN'}
                 </button>
               </div>
+              {draft.duress_configured && (
+                <button
+                  type="button"
+                  disabled={!duressPassword || disableDuressMutation.isPending}
+                  onClick={() => disableDuressMutation.mutate()}
+                  className="mt-2 rounded-md border border-coral/40 bg-coral/10 px-3 py-1.5 text-[11px] font-semibold text-coral disabled:opacity-50"
+                >
+                  {disableDuressMutation.isPending ? 'Disabling...' : 'Disable Duress PIN (enter Account password above)'}
+                </button>
+              )}
             </div>
           </div>
         </section>
@@ -1123,7 +1142,7 @@ export function DeviceGuard() {
             {turningOff && (
               <input
                 type="password"
-                placeholder="Enter Master Security PIN or account password to disarm Device Guard"
+                placeholder="Enter account password to disarm Device Guard"
                 value={disablePassword}
                 onChange={(e) => setDisablePassword(e.target.value)}
               />
