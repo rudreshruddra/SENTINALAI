@@ -14,6 +14,22 @@
       },
       "oauth_client": [
         {
+          "client_id": "794265722257-9jgbfgrhq8h1tdju1p8ok0n3p3edl9lf.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.rudresh.sentinelai",
+            "certificate_hash": "d92dd110f78a94fb3f877cd9a510089ea5d5c0a1"
+          }
+        },
+        {
+          "client_id": "794265722257-s2056gr1ag2v3ofc8iatr3t6h115a6i1.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.rudresh.sentinelai",
+            "certificate_hash": "d9d7a15fad10b550e04be95d48f0e44b439fb8f6"
+          }
+        },
+        {
           "client_id": "794265722257-i43sfhg3k5iqgrg04il220f1gctuijko.apps.googleusercontent.com",
           "client_type": 3
         }
