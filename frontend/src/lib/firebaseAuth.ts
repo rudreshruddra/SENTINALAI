@@ -216,7 +216,11 @@ export function cleanSmsError(err: unknown, fallback = 'Could not complete verif
     return 'Google Sign-In provider is not enabled yet in Firebase Console. Use Email/Password, Master PIN, or Phone OTP.'
   }
   if (/unauthorized-domain/i.test(raw)) {
-    return 'SMS verification is not authorized on this app origin yet. Open the web app or verify via Email OTP below.'
+    const host = typeof window !== 'undefined' ? window.location.hostname : ''
+    if (host === '127.0.0.1') {
+      return 'Google & SMS sign-in require "localhost" instead of "127.0.0.1". Open http://localhost:5173/login and try again.'
+    }
+    return 'Google / SMS sign-in is not authorized on this domain yet. Use Email/Password, Master PIN, or Email OTP below.'
   }
   if (/invalid-app-credential|captcha-check-failed|missing-client-identifier/i.test(raw)) {
     return 'SMS security check could not run inside this mobile view. Please use "Verify & Link Phone via Email OTP" below.'
