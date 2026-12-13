@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from app.database import Base
 
@@ -59,6 +59,8 @@ class GuardSettings(Base):
     owner_face_path: Mapped[str] = mapped_column(String(255), default="")
     screen_record_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     biometric_lock_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    alarm_sound: Mapped[str] = mapped_column(String(32), default="classic_siren")
+    stealth_non_owner: Mapped[bool] = mapped_column(Boolean, default=True)
     failed_streak: Mapped[int] = mapped_column(Integer, default=0)
     last_failed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -158,6 +160,7 @@ class UserProfile(Base):
     avatar_path: Mapped[str] = mapped_column(String(255), default="")
     face_signature: Mapped[str] = mapped_column(Text, default="")
     face_signatures_json: Mapped[str] = mapped_column(Text, default="[]")
+    owner_angles_meta_json: Mapped[str] = mapped_column(Text, default="[]")
     trusted_device_id: Mapped[str] = mapped_column(String(128), default="")
     emergency_mode: Mapped[bool] = mapped_column(Boolean, default=False)
 
@@ -235,3 +238,13 @@ class UserBiometricCredential(Base):
     secret_hash: Mapped[str] = mapped_column(String(255))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MediaVaultBlob(Base):
+    """Persistent PostgreSQL binary storage for biometric photos, evidence captures, and videos across restarts."""
+    __tablename__ = "media_vault_blobs"
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    content_type: Mapped[str] = mapped_column(String(80), default="application/octet-stream")
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

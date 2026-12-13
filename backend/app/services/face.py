@@ -43,8 +43,24 @@ def _norm_16x16(pil_img: Image.Image) -> list[list[float]]:
     return np.round(g16, 3).tolist()
 
 
-def compute_face_signature(image_bytes: bytes) -> str:
-    """Compute a shift-, lighting-, mirror-, and half-face-tolerant perceptual face signature."""
+def parse_landmark_vector(raw: str | None) -> list[float] | None:
+    """Parse a normalized facial geometry vector sent by the on-device MediaPipe Face Landmarker."""
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list) or len(parsed) < 12 or len(parsed) > 64:
+            return None
+        vec = [round(float(x), 5) for x in parsed]
+        if not all(np.isfinite(vec)):
+            return None
+        return vec
+    except Exception:
+        return None
+
+
+def compute_face_signature(image_bytes: bytes, landmark_vec: list[float] | None = None) -> str:
+    """Compute a shift-, lighting-, mirror-, and 3D landmark geometry-aware face signature."""
     sha = hashlib.sha256(image_bytes).hexdigest()
     try:
         img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
@@ -69,7 +85,7 @@ def compute_face_signature(image_bytes: bytes) -> str:
 
         hist, _ = np.histogramdd(arr.reshape(-1, 3), bins=4, range=[(0, 1), (0, 1), (0, 1)])
         hist = np.round(hist.flatten() / (hist.sum() + 1e-6), 4).tolist()
-        return json.dumps({
+        payload: dict = {
             "sha": sha,
             "v": 3,
             "g16": g16,
@@ -77,7 +93,10 @@ def compute_face_signature(image_bytes: bytes) -> str:
             "g16w": g16w,
             "blk": blocks,
             "hist": hist,
-        })
+        }
+        if landmark_vec:
+            payload["lm"] = [round(float(x), 5) for x in landmark_vec]
+        return json.dumps(payload)
     except Exception:
         return json.dumps({"sha": sha, "v": 3, "g16": [], "g16m": [], "g16w": [], "blk": [], "hist": []})
 
@@ -143,7 +162,18 @@ def face_similarity(sig_a: str, sig_b: str) -> float:
     h2 = np.asarray(b["hist"], dtype=np.float32)
     hc = float(np.minimum(h1, h2).sum())
 
-    score = 0.50 * best_g + 0.25 * max(0.0, bc) + 0.25 * hc
+    visual_score = 0.50 * best_g + 0.25 * max(0.0, bc) + 0.25 * hc
+    lm_a = a.get("lm")
+    lm_b = b.get("lm")
+    if isinstance(lm_a, list) and isinstance(lm_b, list) and len(lm_a) == len(lm_b) and len(lm_a) >= 12:
+        va = np.asarray(lm_a, dtype=np.float32)
+        vb = np.asarray(lm_b, dtype=np.float32)
+        dist = float(np.linalg.norm(va - vb) / np.sqrt(len(va)))
+        cos_sim = float(np.dot(va, vb) / (np.linalg.norm(va) * np.linalg.norm(vb) + 1e-6))
+        lm_score = max(0.0, min(1.0, 0.55 * max(0.0, cos_sim) + 0.45 * max(0.0, 1.0 - dist * 2.2)))
+        score = 0.62 * lm_score + 0.38 * visual_score
+    else:
+        score = visual_score
     return round(min(1.0, max(0.0, score)), 4)
 
 

@@ -9,16 +9,16 @@ from pathlib import Path
 import jwt
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from app import models  # noqa: F401
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.guard import router as guard_router
 from app.api.routes import router as core_router
 from app.core.config import BACKEND_DIR, get_settings
-from app.database import ensure_schema
+from app.database import SessionLocal, ensure_schema
 from app.services.realtime import hub
+from app.services.vault import read_vault_blob
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -47,7 +47,22 @@ app.add_middleware(
 
 uploads_dir = BACKEND_DIR / "uploads"
 uploads_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=str(uploads_dir)), name="uploads")
+
+
+@app.get("/uploads/{file_path:path}")
+def serve_upload_or_vault(file_path: str):
+    """Serve face/avatar upload from local disk if present, otherwise stream from PostgreSQL MediaVaultBlob."""
+    clean = file_path.lstrip("/")
+    target = (uploads_dir / clean).resolve()
+    base = uploads_dir.resolve()
+    if str(target).startswith(str(base)) and target.is_file():
+        return FileResponse(target, headers={"Cache-Control": "private, max-age=300"})
+    with SessionLocal() as db:
+        found = read_vault_blob(db, f"/uploads/{clean}")
+    if found:
+        data, content_type = found
+        return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=300"})
+    raise HTTPException(404, "Uploaded media not found")
 
 @app.middleware("http")
 async def live_cross_device_sync(request: Request, call_next):

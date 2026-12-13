@@ -2,6 +2,7 @@ import { AlertCircle, Camera, CheckCircle2, RefreshCw, ShieldCheck, X } from 'lu
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, apiError } from '../lib/api'
+import { analyzeVideoLandmarks, type LandmarkFrameAnalysis } from '../lib/faceLandmarks'
 import { TrustDeviceOtpModal, isNewDeviceOtpRequiredError } from './TrustDeviceOtpModal'
 
 const TRANSPARENT_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
@@ -107,11 +108,16 @@ export function OwnerFaceEnrollModal({
   const [poseDiffPct, setPoseDiffPct] = useState(0)
   const [pinConfirm, setPinConfirm] = useState('')
   const [trustModalOpen, setTrustModalOpen] = useState(false)
-  const [captured, setCaptured] = useState<{ blob: Blob; previewUrl: string; luma: Float32Array | null }[]>([])
+  const [meshTelemetry, setMeshTelemetry] = useState<string>('')
+  const [captured, setCaptured] = useState<
+    { blob: Blob; previewUrl: string; luma: Float32Array | null; geometryVec: number[]; poseLabel: string; stepLabel: string }[]
+  >([])
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const workCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const basePoseRef = useRef<OvalMetrics | null>(null)
+  const baseLandmarkRef = useRef<LandmarkFrameAnalysis | null>(null)
+  const latestLandmarkRef = useRef<LandmarkFrameAnalysis | null>(null)
   const step2DirRef = useRef<number>(0) // +1 or -1 relative to base, enforces true opposite turn on step 3
   const latestMetricsRef = useRef<OvalMetrics | null>(null)
 
@@ -134,8 +140,11 @@ export function OwnerFaceEnrollModal({
       setPinConfirm('')
       setBusy(false)
       basePoseRef.current = null
+      baseLandmarkRef.current = null
+      latestLandmarkRef.current = null
       step2DirRef.current = 0
       latestMetricsRef.current = null
+      setMeshTelemetry('')
       captured.forEach((c) => URL.revokeObjectURL(c.previewUrl))
       setCaptured([])
       return
@@ -204,71 +213,144 @@ export function OwnerFaceEnrollModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, facing])
 
-  // Real-time directional face-oval pose & brightness verification (prevents straight-on passes and background noise)
+  // Real-time 3D MediaPipe Face Landmarker pose & lighting verification (with adaptive oval fallback)
   useEffect(() => {
     if (!open || !ready) return
     if (!workCanvasRef.current) {
       workCanvasRef.current = document.createElement('canvas')
     }
+    let ticking = false
     const id = window.setInterval(() => {
-      const v = videoRef.current
-      const wc = workCanvasRef.current
-      if (!v || !v.videoWidth || !wc) return
-      // Self-heal if Android WebView momentarily paused the preview element
-      if (v.paused) {
-        void v.play().catch(() => {})
-      }
-      const m = sampleOvalMetrics(v, wc)
-      if (!m) return
-      latestMetricsRef.current = m
-      if (m.avgBright < 0.065) {
-        setPoseReady(false)
-        setPoseDiffPct(0)
-        setStatusHint('Too dark or lens covered — move to clearer light')
-        return
-      }
-      const base = basePoseRef.current
-      if (stepIdx === 0 || !base) {
-        const centered = Math.abs(m.cx) < 0.16 && Math.abs(m.cy) < 0.18
-        setPoseReady(centered)
-        setPoseDiffPct(centered ? 100 : 40)
-        setStatusHint(centered ? 'Front pose centered ✓ — tap Capture Angle 1' : 'Center your face straight inside the green oval')
-        return
-      }
-      const ovalDiff = lumaMeanDiff(m.luma, base.luma)
-      const dx = m.cx - base.cx
-      const da = m.lrBalance - base.lrBalance
-      const dy = m.cy - base.cy
-      const shiftMag = Math.max(Math.abs(dx), Math.abs(da) * 0.75)
-      const pct = Math.min(100, Math.round((Math.max(ovalDiff / 0.05, shiftMag / 0.028)) * 75))
-      setPoseDiffPct(pct)
+      if (ticking) return
+      ticking = true
+      void (async () => {
+        try {
+          const v = videoRef.current
+          const wc = workCanvasRef.current
+          if (!v || !v.videoWidth || !wc) return
+          if (v.paused) {
+            void v.play().catch(() => {})
+          }
+          const m = sampleOvalMetrics(v, wc)
+          if (!m) return
+          latestMetricsRef.current = m
+          if (m.avgBright < 0.055) {
+            setPoseReady(false)
+            setPoseDiffPct(0)
+            setMeshTelemetry('')
+            setStatusHint('Too dark or lens covered — move to clearer light')
+            return
+          }
 
-      if (stepIdx === 1) {
-        const okTurn = ovalDiff >= 0.042 && (Math.abs(dx) >= 0.020 || Math.abs(da) >= 0.032)
-        setPoseReady(okTurn)
-        setStatusHint(okTurn ? 'Left head turn verified ✓ — tap Capture' : 'Turn head ~20° LEFT (do not face straight)')
-      } else if (stepIdx === 2) {
-        const prevDir = step2DirRef.current
-        const curDir = Math.abs(dx) >= Math.abs(da) ? Math.sign(dx) : Math.sign(da)
-        const oppositeOk = prevDir === 0 || (curDir !== 0 && curDir !== prevDir)
-        const okOpposite = ovalDiff >= 0.042 && oppositeOk && (Math.abs(dx) >= 0.018 || Math.abs(da) >= 0.028)
-        setPoseReady(okOpposite)
-        setStatusHint(
-          okOpposite
-            ? 'Opposite side turn verified ✓ — tap Capture'
-            : !oppositeOk && ovalDiff >= 0.042
-              ? 'Turn to the OPPOSITE side (~20° Right)!'
-              : 'Turn head ~20° RIGHT from center',
-        )
-      } else if (stepIdx === 3) {
-        const okChin = ovalDiff >= 0.036 && (Math.abs(dy) >= 0.013 || Math.abs(m.avgBright - base.avgBright) >= 0.04)
-        setPoseReady(okChin)
-        setStatusHint(okChin ? 'Chin-up / tilt angle verified ✓ — tap Capture' : 'Tilt chin clearly UP ~15° inside the oval')
-      } else {
-        setPoseReady(true)
-        setStatusHint('Look centered, tap Complete, then blink or nod once')
-      }
-    }, 240)
+          const lm = await analyzeVideoLandmarks(v)
+          latestLandmarkRef.current = lm
+          if (lm && !lm.detected) {
+            setPoseReady(false)
+            setPoseDiffPct(0)
+            setMeshTelemetry('3D Mesh · No face locked')
+            setStatusHint('Center your live face cleanly inside the oval frame')
+            return
+          }
+
+          if (lm && lm.detected) {
+            setMeshTelemetry(`3D Mesh · Yaw ${Math.round(lm.yawDeg)}° · Pitch ${Math.round(lm.pitchDeg)}°`)
+            const baseLm = baseLandmarkRef.current
+            if (stepIdx === 0 || !baseLm) {
+              const centered = lm.centered && Math.abs(lm.yawDeg) < 12 && Math.abs(lm.pitchDeg) < 18
+              setPoseReady(centered)
+              setPoseDiffPct(centered ? 100 : 45)
+              setStatusHint(centered ? '3D Front pose locked ✓ — tap Capture Angle 1' : 'Look straight ahead inside the green oval')
+              return
+            }
+            const dYaw = lm.yawDeg - baseLm.yawDeg
+            const dPitch = lm.pitchDeg - baseLm.pitchDeg
+            if (stepIdx === 1) {
+              const pct = Math.min(100, Math.round((Math.abs(dYaw) / 14) * 100))
+              const okTurn = Math.abs(dYaw) >= 13 && lm.centered
+              setPoseDiffPct(pct)
+              setPoseReady(okTurn)
+              setStatusHint(okTurn ? `Left head turn (${Math.round(dYaw)}°) verified ✓ — tap Capture` : 'Turn head ~20° LEFT until Yaw turns green')
+            } else if (stepIdx === 2) {
+              const curDir = Math.sign(dYaw)
+              const prevDir = step2DirRef.current
+              const oppositeOk = prevDir === 0 || (curDir !== 0 && curDir !== prevDir)
+              const pct = Math.min(100, Math.round((Math.abs(dYaw) / 13) * 100))
+              const okOpposite = oppositeOk && Math.abs(dYaw) >= 12 && lm.centered
+              setPoseDiffPct(pct)
+              setPoseReady(okOpposite)
+              setStatusHint(
+                okOpposite
+                  ? `Opposite turn (${Math.round(dYaw)}°) verified ✓ — tap Capture`
+                  : !oppositeOk && Math.abs(dYaw) >= 10
+                    ? 'Turn to the OPPOSITE side (~20° Right)!'
+                    : 'Turn head ~20° RIGHT (opposite side)',
+              )
+            } else if (stepIdx === 3) {
+              const pct = Math.min(100, Math.round((Math.max(0, dPitch) / 7.5) * 100))
+              const okChin = (dPitch >= 6.5 || Math.abs(dPitch) >= 8.5) && lm.centered
+              setPoseDiffPct(pct)
+              setPoseReady(okChin)
+              setStatusHint(okChin ? `Chin-up angle (+${Math.round(Math.abs(dPitch))}°) verified ✓ — tap Capture` : 'Tilt chin clearly UP ~15° inside the oval')
+            } else {
+              const liveDepthOk = lm.depthRelief >= 0.008
+              setPoseReady(liveDepthOk)
+              setStatusHint(
+                liveDepthOk
+                  ? '3D depth locked — tap Complete, then blink or nod once'
+                  : 'Flat/low-depth frame detected — look directly at camera',
+              )
+            }
+            return
+          }
+
+          // Graceful fallback if WASM MediaPipe isn't available on this browser
+          setMeshTelemetry('Adaptive Oval Engine')
+          const base = basePoseRef.current
+          if (stepIdx === 0 || !base) {
+            const centered = Math.abs(m.cx) < 0.16 && Math.abs(m.cy) < 0.18
+            setPoseReady(centered)
+            setPoseDiffPct(centered ? 100 : 40)
+            setStatusHint(centered ? 'Front pose centered ✓ — tap Capture Angle 1' : 'Center your face straight inside the green oval')
+            return
+          }
+          const ovalDiff = lumaMeanDiff(m.luma, base.luma)
+          const dx = m.cx - base.cx
+          const da = m.lrBalance - base.lrBalance
+          const dy = m.cy - base.cy
+          const shiftMag = Math.max(Math.abs(dx), Math.abs(da) * 0.75)
+          const pct = Math.min(100, Math.round((Math.max(ovalDiff / 0.05, shiftMag / 0.028)) * 75))
+          setPoseDiffPct(pct)
+
+          if (stepIdx === 1) {
+            const okTurn = ovalDiff >= 0.042 && (Math.abs(dx) >= 0.020 || Math.abs(da) >= 0.032)
+            setPoseReady(okTurn)
+            setStatusHint(okTurn ? 'Left head turn verified ✓ — tap Capture' : 'Turn head ~20° LEFT (do not face straight)')
+          } else if (stepIdx === 2) {
+            const prevDir = step2DirRef.current
+            const curDir = Math.abs(dx) >= Math.abs(da) ? Math.sign(dx) : Math.sign(da)
+            const oppositeOk = prevDir === 0 || (curDir !== 0 && curDir !== prevDir)
+            const okOpposite = ovalDiff >= 0.042 && oppositeOk && (Math.abs(dx) >= 0.018 || Math.abs(da) >= 0.028)
+            setPoseReady(okOpposite)
+            setStatusHint(
+              okOpposite
+                ? 'Opposite side turn verified ✓ — tap Capture'
+                : !oppositeOk && ovalDiff >= 0.042
+                  ? 'Turn to the OPPOSITE side (~20° Right)!'
+                  : 'Turn head ~20° RIGHT from center',
+            )
+          } else if (stepIdx === 3) {
+            const okChin = ovalDiff >= 0.036 && (Math.abs(dy) >= 0.013 || Math.abs(m.avgBright - base.avgBright) >= 0.04)
+            setPoseReady(okChin)
+            setStatusHint(okChin ? 'Chin-up / tilt angle verified ✓ — tap Capture' : 'Tilt chin clearly UP ~15° inside the oval')
+          } else {
+            setPoseReady(true)
+            setStatusHint('Look centered, tap Complete, then blink or nod once')
+          }
+        } finally {
+          ticking = false
+        }
+      })()
+    }, 220)
     return () => clearInterval(id)
   }, [open, ready, stepIdx])
 
@@ -326,12 +408,14 @@ export function OwnerFaceEnrollModal({
     const v = videoRef.current
     if (!workCanvasRef.current) workCanvasRef.current = document.createElement('canvas')
     const metricsNow = (v ? sampleOvalMetrics(v, workCanvasRef.current) : null) || latestMetricsRef.current
+    const lmNow = v ? (await analyzeVideoLandmarks(v)) || latestLandmarkRef.current : latestLandmarkRef.current
     const blob = await grabFrame()
     if (!blob) return setError('Camera frame not ready yet — wait 1 second and tap Capture again.')
 
     if (stepIdx === 0) {
       if (!poseReady) return setError('Center your face straight inside the oval in clear lighting first.')
       basePoseRef.current = metricsNow
+      if (lmNow?.detected) baseLandmarkRef.current = lmNow
       step2DirRef.current = 0
     } else if (stepIdx >= 1 && stepIdx <= 3) {
       if (!poseReady) {
@@ -343,16 +427,35 @@ export function OwnerFaceEnrollModal({
               : 'Tilt your chin upward ~15° before capturing Angle 4.',
         )
       }
-      if (stepIdx === 1 && metricsNow && basePoseRef.current) {
-        const dx = metricsNow.cx - basePoseRef.current.cx
-        const da = metricsNow.lrBalance - basePoseRef.current.lrBalance
-        step2DirRef.current = Math.abs(dx) >= Math.abs(da) ? Math.sign(dx) : Math.sign(da)
+      if (stepIdx === 1) {
+        if (lmNow?.detected && baseLandmarkRef.current) {
+          step2DirRef.current = Math.sign(lmNow.yawDeg - baseLandmarkRef.current.yawDeg)
+        } else if (metricsNow && basePoseRef.current) {
+          const dx = metricsNow.cx - basePoseRef.current.cx
+          const da = metricsNow.lrBalance - basePoseRef.current.lrBalance
+          step2DirRef.current = Math.abs(dx) >= Math.abs(da) ? Math.sign(dx) : Math.sign(da)
+        }
       }
     }
 
+    const poseLabel = lmNow?.detected
+      ? `Yaw ${Math.round(lmNow.yawDeg)}° · Pitch ${Math.round(lmNow.pitchDeg)}°`
+      : 'Adaptive Oval'
+    const stepLabels = ['Front Straight', 'Turn Left', 'Turn Right', 'Chin Up', 'Live Liveness']
+
     if (stepIdx < STEPS.length - 1) {
       const previewUrl = URL.createObjectURL(blob)
-      setCaptured((prev) => [...prev, { blob, previewUrl, luma: metricsNow?.luma || null }])
+      setCaptured((prev) => [
+        ...prev,
+        {
+          blob,
+          previewUrl,
+          luma: metricsNow?.luma || null,
+          geometryVec: lmNow?.detected ? lmNow.geometryVec : [],
+          poseLabel,
+          stepLabel: stepLabels[stepIdx] || `Angle ${stepIdx + 1}`,
+        },
+      ])
       setStepIdx((i) => i + 1)
       return
     }
@@ -362,36 +465,60 @@ export function OwnerFaceEnrollModal({
       return setError('Enter your active 4–8 digit Master Security PIN below to authorize saving your Primary Biometric Profile.')
     }
 
-    // Step 5 (Final): multi-frame 1-second live burst to pick peak natural blink/head motion
+    // Step 5 (Final): multi-frame 1-second live burst checking blink blendshape + pixel liveness motion
     setBusy(true)
     setStatusHint('Blink once or nod gently right now...')
     try {
-      const burst: { blob: Blob; luma: Float32Array | null }[] = [{ blob, luma: metricsNow?.luma || null }]
+      const burst: { blob: Blob; luma: Float32Array | null; blink: number; geometryVec: number[] }[] = [
+        { blob, luma: metricsNow?.luma || null, blink: lmNow?.blinkScore ?? 0, geometryVec: lmNow?.geometryVec ?? [] },
+      ]
       for (const delayMs of [340, 380]) {
         await new Promise((r) => window.setTimeout(r, delayMs))
         const nextM = videoRef.current && workCanvasRef.current ? sampleOvalMetrics(videoRef.current, workCanvasRef.current) : null
+        const nextLm = videoRef.current ? await analyzeVideoLandmarks(videoRef.current) : null
         const nextBlob = await grabFrame()
-        if (nextBlob) burst.push({ blob: nextBlob, luma: nextM?.luma || null })
+        if (nextBlob) {
+          burst.push({
+            blob: nextBlob,
+            luma: nextM?.luma || null,
+            blink: nextLm?.blinkScore ?? 0,
+            geometryVec: nextLm?.geometryVec ?? [],
+          })
+        }
       }
       let frameA = burst[0].blob
       let frameB = burst[burst.length - 1].blob
+      let finalGeom = burst[0].geometryVec
       let bestMotion = -1
       for (let i = 0; i < burst.length; i++) {
         for (let j = i + 1; j < burst.length; j++) {
-          const d = lumaMeanDiff(burst[i].luma, burst[j].luma)
+          const d = lumaMeanDiff(burst[i].luma, burst[j].luma) + Math.abs(burst[i].blink - burst[j].blink) * 0.15
           if (d > bestMotion) {
             bestMotion = d
             frameA = burst[i].blob
             frameB = burst[j].blob
+            if (burst[i].geometryVec.length) finalGeom = burst[i].geometryVec
           }
         }
       }
+      const peakBlink = Math.max(...burst.map((b) => b.blink))
       const allBlobs = [...captured.map((c) => c.blob), frameA]
+      const allLandmarks = [...captured.map((c) => c.geometryVec), finalGeom]
+      const allMeta = [
+        ...captured.map((c) => ({ label: c.stepLabel, pose: c.poseLabel, liveness_verified: true })),
+        {
+          label: 'Live Liveness',
+          pose: peakBlink >= 0.3 ? `${poseLabel} · Blink ✓` : `${poseLabel} · Motion ✓`,
+          liveness_verified: true,
+        },
+      ]
       const form = new FormData()
       allBlobs.forEach((b, idx) => form.append('files', new File([b], `angle-${idx + 1}.jpg`, { type: 'image/jpeg' })))
       if (frameB) {
         form.append('liveness_frame', new File([frameB], 'liveness.jpg', { type: 'image/jpeg' }))
       }
+      form.append('landmarks_json', JSON.stringify(allLandmarks))
+      form.append('angles_meta', JSON.stringify(allMeta))
       const headers: Record<string, string> = {}
       if (activePin) headers['x-master-pin'] = activePin
       const { data } = await api.post<{ owner_face_path: string; enrolled_angles_count: number }>(
@@ -472,13 +599,16 @@ export function OwnerFaceEnrollModal({
         </div>
 
         {ready && statusHint && (
-          <div className={`flex items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-[11px] font-medium ${
+          <div className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-[11px] font-medium ${
             poseReady
               ? 'border-lime/40 bg-lime/10 text-lime'
               : 'border-amber-400/40 bg-amber-500/10 text-amber-200'
           }`}>
             <span>{statusHint}</span>
-            {stepIdx >= 1 && stepIdx <= 3 && <span className="shrink-0 font-mono text-[10px]">Pose {poseDiffPct}%</span>}
+            <div className="flex items-center gap-2 font-mono text-[10px]">
+              {meshTelemetry && <span className="opacity-85">{meshTelemetry}</span>}
+              {stepIdx >= 1 && stepIdx <= 3 && <span className="shrink-0">Pose {poseDiffPct}%</span>}
+            </div>
           </div>
         )}
 
@@ -531,6 +661,7 @@ export function OwnerFaceEnrollModal({
                 onClick={() => {
                   captured.forEach((c) => URL.revokeObjectURL(c.previewUrl))
                   basePoseRef.current = null
+                  baseLandmarkRef.current = null
                   step2DirRef.current = 0
                   setCaptured([])
                   setStepIdx(0)

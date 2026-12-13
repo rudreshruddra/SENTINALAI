@@ -54,6 +54,7 @@ _TABLE_MIGRATIONS = {
     "user_profiles": {
         "face_signature": ("TEXT DEFAULT ''", "TEXT DEFAULT ''"),
         "face_signatures_json": ("TEXT DEFAULT '[]'", "TEXT DEFAULT '[]'"),
+        "owner_angles_meta_json": ("TEXT DEFAULT '[]'", "TEXT DEFAULT '[]'"),
         "trusted_device_id": ("VARCHAR(128) DEFAULT ''", "VARCHAR(128) DEFAULT ''"),
     },
     "notification_preferences": {
@@ -77,6 +78,8 @@ _TABLE_MIGRATIONS = {
         "owner_face_path": ("VARCHAR(255) DEFAULT ''", "VARCHAR(255) DEFAULT ''"),
         "screen_record_enabled": ("BOOLEAN DEFAULT FALSE", "BOOLEAN DEFAULT 0"),
         "biometric_lock_enabled": ("BOOLEAN DEFAULT FALSE", "BOOLEAN DEFAULT 0"),
+        "alarm_sound": ("VARCHAR(32) DEFAULT 'classic_siren'", "VARCHAR(32) DEFAULT 'classic_siren'"),
+        "stealth_non_owner": ("BOOLEAN DEFAULT TRUE", "BOOLEAN DEFAULT 1"),
     },
     "intrusion_incidents": {
         "unknown_person_id": ("INTEGER", "INTEGER"),

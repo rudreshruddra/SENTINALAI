@@ -21,7 +21,7 @@ import {
 import { useCallback, useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useRealtime } from '../hooks/useRealtime'
-import { notifyDevice, startAlarm } from '../lib/alarm'
+import { notifyDevice, setConfiguredAlarmEnabled, setConfiguredAlarmSound, startAlarm } from '../lib/alarm'
 import { api, clearSession, getStoredUser } from '../lib/api'
 import { isAndroidNativeApp, loadPersistentShieldPrefs, stopNativeBackgroundService, syncNativeBackgroundService } from '../lib/backgroundShield'
 import { GuardLockOverlay } from './GuardLockOverlay'
@@ -44,6 +44,9 @@ type Me = {
 type GuardSummary = {
   configured: boolean
   enabled: boolean
+  alarm_enabled?: boolean
+  alarm_sound?: string
+  stealth_non_owner?: boolean
   lock_on_open: boolean
   lock_on_move: boolean
   move_range_meters: number
@@ -159,6 +162,8 @@ export function AppShell() {
 
   useEffect(() => {
     if (!me.data || !guard.data) return
+    setConfiguredAlarmEnabled(guard.data.alarm_enabled ?? true)
+    setConfiguredAlarmSound(guard.data.alarm_sound || 'classic_siren')
     if (ownerSetupReady) {
       void syncNativeBackgroundService(undefined, true)
     } else {
@@ -554,6 +559,11 @@ export function AppShell() {
     )
   }
 
+  const isGuestRestricted = Boolean(handoffSession || guestSession)
+  const visibleNav = isGuestRestricted
+    ? userNav.filter(([, , path]) => path === '/app' || path === '/app/live' || path === '/app/safety' || path === '/app/assistant')
+    : userNav
+
   return (
     <div className="min-h-screen bg-ink">
       <QuickHandoffModal
@@ -645,15 +655,19 @@ export function AppShell() {
           </Link>
           <span
             className={`hidden rounded-full border px-2.5 py-0.5 text-[11px] font-semibold sm:inline-flex ${
-              isAdmin ? 'border-lime/50 bg-lime/10 text-lime' : 'border-cyan/40 bg-cyan/10 text-cyan'
+              isGuestRestricted
+                ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                : isAdmin
+                  ? 'border-lime/50 bg-lime/10 text-lime'
+                  : 'border-cyan/40 bg-cyan/10 text-cyan'
             }`}
           >
-            {isAdmin ? (inAdmin ? 'ADMIN CONSOLE' : 'ADMIN') : 'USER WORKSPACE'}
+            {isGuestRestricted ? 'GUEST LIMITS ACTIVE' : isAdmin ? (inAdmin ? 'ADMIN CONSOLE' : 'ADMIN') : 'PRIMARY HOLDER'}
           </span>
         </div>
 
         <div className="flex items-center gap-2 text-sm text-slate-300">
-          {isAdmin && (
+          {isAdmin && !isGuestRestricted && (
             <Link
               to={inAdmin ? '/app' : '/admin'}
               className="flex items-center gap-1.5 rounded-md border border-lime/40 bg-lime/10 px-2.5 py-1.5 text-xs font-semibold text-lime hover:bg-lime/20"
@@ -662,7 +676,7 @@ export function AppShell() {
               <span className="hidden sm:inline">{inAdmin ? 'User Workspace' : 'Admin Console'}</span>
             </Link>
           )}
-          {!handoffSession && (
+          {!isGuestRestricted && (
             <button
               type="button"
               onClick={() => setHandoffOpen(true)}
@@ -713,8 +727,10 @@ export function AppShell() {
       <div className="mx-auto flex max-w-7xl">
         <aside className="sticky top-16 hidden h-[calc(100vh-4rem)] w-56 shrink-0 flex-col justify-between border-r border-slate-700/60 p-4 md:flex">
           <div>
-            <p className="mb-2 px-3 text-[10px] font-semibold tracking-widest text-slate-500">USER WORKSPACE</p>
-            {userNav.map(([Icon, label, path]) => (
+            <p className="mb-2 px-3 text-[10px] font-semibold tracking-widest text-slate-500">
+              {isGuestRestricted ? 'GUEST ACCESS ONLY' : 'HOLDER WORKSPACE'}
+            </p>
+            {visibleNav.map(([Icon, label, path]) => (
               <NavLink
                 key={path}
                 to={path}
@@ -733,7 +749,7 @@ export function AppShell() {
               </NavLink>
             ))}
 
-            {isAdmin && (
+            {isAdmin && !isGuestRestricted && (
               <div className="mt-5 border-t border-slate-700/60 pt-4">
                 <p className="mb-2 px-3 text-[10px] font-semibold tracking-widest text-lime/80">ADMINISTRATION</p>
                 <NavLink
@@ -835,30 +851,42 @@ export function AppShell() {
               </div>
             </div>
           )}
-          {handoffSession && ['/app/guard', '/app/evidence', '/app/folders', '/app/settings', '/admin'].some((p) => location.pathname.startsWith(p)) ? (
+          {isGuestRestricted &&
+          ['/app/guard', '/app/evidence', '/app/folders', '/app/threats', '/app/contacts', '/app/updates', '/app/settings', '/admin'].some((p) =>
+            location.pathname.startsWith(p),
+          ) ? (
             <div className="glass mx-auto mt-10 max-w-lg rounded-2xl p-8 text-center space-y-4">
               <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-coral/15 text-coral">
                 <Lock size={28} />
               </div>
               <h2 className="text-xl font-bold text-white">Restricted Primary Holder Vault</h2>
               <p className="text-sm text-slate-400">
-                Device Guard, Evidence &amp; Map, Subject Vault, and Settings are restricted during a{' '}
-                <strong>Temporary Guest Pass</strong> so guest sessions cannot alter security policies or delete evidence.
+                Device Guard, Evidence &amp; Map, Subject Vault, Contacts, Threats, and Settings are strictly restricted during{' '}
+                <strong>{handoffSession ? 'Temporary Guest Pass' : 'Accessed Guest Session'}</strong> so guests cannot alter security policies, read alerts, or delete evidence.
               </p>
               <button
                 type="button"
                 onClick={() => {
-                  if (guard.data?.configured) {
-                    setPendingEndHandoff(true)
-                    setLockReason('Enter your Master Security PIN to revoke Guest Pass and unlock protected vaults.')
-                    setLocked(true)
+                  if (handoffSession) {
+                    if (guard.data?.configured) {
+                      setPendingEndHandoff(true)
+                      setLockReason('Enter your Master Security PIN to revoke Guest Pass and unlock protected vaults.')
+                      setLocked(true)
+                    } else {
+                      void endQuickHandoff('Ended Temporary Guest Pass to access Primary Holder controls — verify Master PIN.')
+                    }
                   } else {
-                    void endQuickHandoff('Ended Temporary Guest Pass to access Primary Holder controls — verify Master PIN.')
+                    sessionStorage.removeItem('sentinel_guard_unlocked')
+                    sessionStorage.removeItem('sentinel_access_log_id')
+                    sessionStorage.removeItem('sentinel_access_actor')
+                    setGuestSession(null)
+                    setLockReason('Guest session ended — enter your Master Security PIN to restore Primary Holder access.')
+                    setLocked(true)
                   }
                 }}
                 className="rounded-xl bg-cyan px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90"
               >
-                End Guest Pass &amp; Verify Master PIN
+                Exit Guest Session &amp; Verify Master PIN
               </button>
             </div>
           ) : (
@@ -872,13 +900,13 @@ export function AppShell() {
         className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-700/60 bg-ink/95 px-2 pb-[max(.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl md:hidden"
       >
         <div className="flex gap-1 overflow-x-auto pb-1">
-          {userNav.map(([Icon, label, path]) => (
+          {visibleNav.map(([Icon, label, path]) => (
             <NavLink key={path} to={path} end={path === '/app'} className={({ isActive }) => itemClass(isActive)}>
               <Icon size={18} />
               <span>{label}</span>
             </NavLink>
           ))}
-          {isAdmin && (
+          {isAdmin && !isGuestRestricted && (
             <NavLink to="/admin" className={({ isActive }) => itemClass(isActive)}>
               <Shield size={18} />
               <span>Admin</span>

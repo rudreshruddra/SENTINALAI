@@ -27,6 +27,13 @@ import { PowerOffShieldCard } from '../components/PowerOffShieldCard'
 import { SecureImage } from '../components/SecureImage'
 import { TrustDeviceOtpModal, isNewDeviceOtpRequiredError } from '../components/TrustDeviceOtpModal'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl, fetchEvidenceBlobUrl } from '../lib/api'
+import {
+  ALARM_SOUND_OPTIONS,
+  previewAlarmSound,
+  setConfiguredAlarmEnabled,
+  setConfiguredAlarmSound,
+  type AlarmSoundId,
+} from '../lib/alarm'
 import { verifyDualLockIfActive } from '../lib/biometric'
 import { formatLocalDateTime, formatLocalTime } from '../lib/time'
 import {
@@ -42,12 +49,33 @@ import {
   type PersistentShieldPrefs,
 } from '../lib/backgroundShield'
 
+type BiometricAngleMeta = {
+  index: number
+  label: string
+  pose: string
+  liveness_verified: boolean
+  landmark_engine: string
+  enrolled_at: string
+  url: string
+}
+
 type GuardConfig = {
   configured: boolean
   duress_configured?: boolean
   owner_face_path?: string
   enrolled_angles_count?: number
   biometric_lock_enabled?: boolean
+  alarm_sound?: AlarmSoundId
+  stealth_non_owner?: boolean
+  biometric_vault?: {
+    angles: BiometricAngleMeta[]
+    angles_count: number
+    has_3d_landmarks: boolean
+    hardware_keystore_bound: boolean
+    last_enrolled_at: string | null
+    media_persisted: boolean
+    owner_face_path: string
+  }
   enabled: boolean
   photo_after: number
   video_after: number
@@ -336,11 +364,15 @@ export function DeviceGuard() {
         move_range_meters: next.move_range_meters,
         screen_record_enabled: Boolean(next.screen_record_enabled ?? shieldPrefs.screenRecordEnabled),
         biometric_lock_enabled: Boolean(next.biometric_lock_enabled),
+        alarm_sound: next.alarm_sound || 'classic_siren',
+        stealth_non_owner: next.stealth_non_owner ?? true,
         password: cred || undefined,
         master_pin: /^\d{4,8}$/.test(cred) ? cred : undefined,
       })
     },
-    onSuccess: () => {
+    onSuccess: (_res, next) => {
+      setConfiguredAlarmEnabled(next.alarm_enabled)
+      setConfiguredAlarmSound(next.alarm_sound || 'classic_siren')
       setDisablePassword('')
       void syncNativeBackgroundService()
       setFeedback({ kind: 'ok', text: 'Device Guard protection rules saved permanently (active until you change them).' })
@@ -730,14 +762,56 @@ export function DeviceGuard() {
 
             <div className="mt-4 border-t border-white/10 pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-300">PRIMARY BIOMETRIC IDENTITY</p>
-                <span className="rounded-full border border-lime/35 bg-lime/10 px-2 py-0.5 text-[10px] font-semibold text-lime">
-                  {guard.data?.enrolled_angles_count || 0} / 8 angles
-                </span>
+                <p className="text-xs font-semibold text-slate-300">PRIMARY BIOMETRIC IDENTITY VAULT</p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-full border border-lime/35 bg-lime/10 px-2 py-0.5 text-[10px] font-semibold text-lime">
+                    {guard.data?.enrolled_angles_count || 0} / 8 angles
+                  </span>
+                  {guard.data?.biometric_vault?.has_3d_landmarks && (
+                    <span className="rounded-full border border-cyan/35 bg-cyan/10 px-2 py-0.5 text-[10px] font-semibold text-cyan">
+                      3D Mesh Verified
+                    </span>
+                  )}
+                  {guard.data?.biometric_vault?.hardware_keystore_bound && (
+                    <span className="rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      Keystore Bound
+                    </span>
+                  )}
+                </div>
               </div>
-              <p className="mt-0.5 mb-2.5 text-[11px] text-slate-400">
-                Use 5-Angle High-Security Scan + Liveness Check so partial angles &amp; dim light recognize you reliably while blocking static photos.
+              <p className="mt-1 mb-2.5 text-[11px] text-slate-400">
+                Uses on-device 3D MediaPipe Facial Landmarks + Anti-Spoof Liveness stored persistently in PostgreSQL Vault so bright backlighting &amp; server restarts never lose your profile.
               </p>
+
+              {(guard.data?.biometric_vault?.angles?.length ?? 0) > 0 && (
+                <div className="mb-3 rounded-lg border border-cyan/25 bg-black/30 p-2.5">
+                  <div className="mb-2 flex items-center justify-between text-[10px] text-slate-400">
+                    <span className="font-semibold uppercase tracking-wider text-cyan">Enrolled Biometric Angles</span>
+                    {guard.data?.biometric_vault?.last_enrolled_at && (
+                      <span>Saved {formatLocalDateTime(guard.data.biometric_vault.last_enrolled_at)}</span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {guard.data!.biometric_vault!.angles.slice(0, 5).map((ang) => (
+                      <div key={ang.index} className="rounded-md border border-white/10 bg-black/40 p-1 text-center">
+                        <SecureImage
+                          src={`${API_ORIGIN}${ang.url}`}
+                          alt={ang.label}
+                          className="mx-auto h-12 w-full rounded object-cover"
+                          fallback={
+                            <div className="grid h-12 w-full place-items-center rounded bg-white/5 text-[9px] text-slate-400">
+                              Saved ✓
+                            </div>
+                          }
+                        />
+                        <p className="mt-1 truncate text-[9px] font-semibold text-white">{ang.label}</p>
+                        {ang.pose && <p className="truncate text-[8px] text-lime">{ang.pose}</p>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="mb-3">
                 <button
                   type="button"
@@ -751,7 +825,7 @@ export function DeviceGuard() {
                   }}
                   className="inline-flex items-center gap-1.5 rounded-md bg-cyan px-3.5 py-2 text-xs font-bold text-ink"
                 >
-                  <ShieldCheck size={14} /> Launch 5-Angle Primary Biometric Scan
+                  <ShieldCheck size={14} /> Launch 5-Angle 3D Biometric Scan
                 </button>
               </div>
               <FaceCapture
@@ -883,7 +957,7 @@ export function DeviceGuard() {
 
             <div className="grid gap-2 sm:grid-cols-3 text-xs">
               <label className="flex items-center justify-between gap-2 rounded-md bg-white/[.04] p-2.5">
-                <span>Siren alarm</span>
+                <span>Buzz siren on threat</span>
                 <input
                   type="checkbox"
                   className="h-4 w-4"
@@ -907,6 +981,50 @@ export function DeviceGuard() {
                   className="h-4 w-4"
                   checked={draft.lock_on_open}
                   onChange={(e) => setDraft({ ...draft, lock_on_open: e.target.checked })}
+                />
+              </label>
+            </div>
+
+            <div className="rounded-lg border border-cyan/25 bg-black/25 p-3 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="font-semibold text-white">Buzz Alarm Sound Profile</p>
+                  <p className="text-[11px] text-slate-400">
+                    Choose which alarm sound plays when wrong-PIN or perimeter lockouts fire.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => previewAlarmSound((draft.alarm_sound as AlarmSoundId) || 'classic_siren')}
+                  className="inline-flex items-center gap-1 rounded-md border border-cyan/40 bg-cyan/10 px-2.5 py-1 text-[11px] font-semibold text-cyan hover:bg-cyan/20"
+                >
+                  <Volume2 size={13} /> Test Sound
+                </button>
+              </div>
+              <select
+                value={draft.alarm_sound || 'classic_siren'}
+                onChange={(e) => setDraft({ ...draft, alarm_sound: e.target.value as AlarmSoundId })}
+                className="w-full rounded-md border border-white/15 bg-ink px-3 py-2 text-xs text-white"
+              >
+                {ALARM_SOUND_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label} — {opt.description}
+                  </option>
+                ))}
+              </select>
+
+              <label className="flex items-center justify-between gap-3 rounded-md bg-white/[.04] p-2.5">
+                <span>
+                  <strong className="text-lime">Stealth Capture (Silent Non-Owner Threat Mode)</strong>
+                  <small className="block text-[11px] text-slate-400">
+                    When an unrecognized face appears, silently save photos &amp; Unknown Folders without sounding an alarm so intruders don&apos;t realize they were caught.
+                  </small>
+                </span>
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 shrink-0"
+                  checked={draft.stealth_non_owner ?? true}
+                  onChange={(e) => setDraft({ ...draft, stealth_non_owner: e.target.checked })}
                 />
               </label>
             </div>

@@ -18,6 +18,7 @@ from app.services.ai import AIService
 from app.services.face import compute_face_signature, is_same_face
 from app.services.notify import record_event
 from app.services.realtime import hub
+from app.services.vault import save_vault_blob
 
 router = APIRouter()
 HEARTBEAT_SECONDS = 20
@@ -71,6 +72,7 @@ async def upload_avatar(
     sig = compute_face_signature(content)
     profile = profile_for(db, user)
     profile.avatar_path = f"/uploads/{filename}"
+    save_vault_blob(db, user.id, profile.avatar_path, content, file.content_type)
     profile.face_signature = sig
     try:
         items = json.loads(profile.face_signatures_json or "[]")
@@ -192,6 +194,7 @@ async def upload_contact_face(contact_id: int, background: BackgroundTasks, file
     filename = f"contact-{user.id}-{contact.id}-{uuid4().hex}.{extension}"
     (faces_dir / filename).write_bytes(content)
     contact.face_path = f"/uploads/faces/{filename}"
+    save_vault_blob(db, user.id, contact.face_path, content, file.content_type)
     contact.face_signature = sig
     db.commit()
     return {"face_path": contact.face_path}

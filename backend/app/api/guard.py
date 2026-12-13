@@ -6,7 +6,7 @@ from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
 from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,8 +15,17 @@ from app.core.config import BACKEND_DIR, get_settings
 from app.core.security import current_user, hash_password, verify_password
 from app.database import get_db
 from app.models import AccessGrant, AccessLog, Geofence, GuardSettings, IntrusionIncident, TrustedContact, UnknownPerson, User, UserBiometricCredential, UserProfile
-from app.services.face import check_face_readability, check_liveness_pair, compute_face_signature, face_similarity, is_same_face, match_face_gallery, stamp_geotag_on_image
+from app.services.face import check_face_readability, check_liveness_pair, compute_face_signature, face_similarity, is_same_face, match_face_gallery, parse_landmark_vector, stamp_geotag_on_image
 from app.services.notify import record_event
+from app.services.vault import delete_vault_blob, read_vault_blob, save_vault_blob
+
+ALLOWED_ALARM_SOUNDS = {"classic_siren", "tactical_chime", "strobe_pulse", "deep_klaxon", "silent_vibrate"}
+
+
+def _require_holder_role(x_zolguard_role: str | None) -> None:
+    """Enforce Holder vs Accessed Person (Guest) separation on privileged configuration/vault mutations."""
+    if (x_zolguard_role or "").strip().lower() == "guest":
+        raise HTTPException(403, "Restricted action: Accessed Guest sessions cannot modify Primary Holder security settings, PINs, or evidence vaults.")
 
 router = APIRouter(prefix="/guard", tags=["Device Guard"])
 STREAK_RESET_MINUTES = 30
@@ -48,6 +57,8 @@ class GuardSettingsIn(BaseModel):
     move_range_meters: int = Field(default=200, ge=25, le=50000)
     screen_record_enabled: bool = False
     biometric_lock_enabled: bool = False
+    alarm_sound: str = Field(default="classic_siren", max_length=32)
+    stealth_non_owner: bool = True
     password: str | None = Field(default=None, max_length=128)
     master_pin: str | None = Field(default=None, max_length=8)
 
@@ -122,6 +133,8 @@ def guard_payload(guard: GuardSettings) -> dict:
             "anchor_accuracy": guard.anchor_accuracy or 0, "anchor_label": guard.anchor_label or "",
             "anchor_updated_at": guard.anchor_updated_at, "screen_record_enabled": bool(guard.screen_record_enabled),
             "biometric_lock_enabled": bool(guard.biometric_lock_enabled),
+            "alarm_sound": (guard.alarm_sound or "classic_siren") if (guard.alarm_sound or "") in ALLOWED_ALARM_SOUNDS else "classic_siren",
+            "stealth_non_owner": bool(guard.stealth_non_owner),
             "failed_streak": guard.failed_streak}
 
 def _check_not_owner_or_duplicate_face(db: Session, user: User, sig: str, *, exclude_grant_id: int | None = None) -> None:
@@ -278,11 +291,49 @@ def _enrolled_angles_count(db: Session, user: User) -> int:
     return 1 if profile.face_signature else 0
 
 
+def _biometric_vault_summary(db: Session, user: User, guard: GuardSettings) -> dict:
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    angles: list[dict] = []
+    if profile and profile.owner_angles_meta_json:
+        try:
+            parsed = json.loads(profile.owner_angles_meta_json)
+            if isinstance(parsed, list):
+                angles = [a for a in parsed if isinstance(a, dict)]
+        except Exception:
+            angles = []
+    has_landmarks = False
+    if profile and profile.face_signature:
+        try:
+            has_landmarks = bool(json.loads(profile.face_signature).get("lm"))
+        except Exception:
+            has_landmarks = False
+    keystore_bound = bool(
+        db.scalar(select(UserBiometricCredential.id).where(UserBiometricCredential.user_id == user.id))
+    )
+    last_enrolled_at = None
+    if angles:
+        last_enrolled_at = angles[0].get("enrolled_at")
+    return {
+        "angles": angles,
+        "angles_count": _enrolled_angles_count(db, user),
+        "has_3d_landmarks": has_landmarks,
+        "hardware_keystore_bound": keystore_bound,
+        "last_enrolled_at": last_enrolled_at,
+        "media_persisted": True,
+        "owner_face_path": guard.owner_face_path or "",
+    }
+
+
 @router.get("")
 def get_guard(user: User = Depends(current_user), db: Session = Depends(get_db)):
     guard = guard_for(db, user)
     _purge_revoked_locations(db, user, guard)
-    return {**guard_payload(guard), "grants": len(active_grants(db, user)), "enrolled_angles_count": _enrolled_angles_count(db, user)}
+    return {
+        **guard_payload(guard),
+        "grants": len(active_grants(db, user)),
+        "enrolled_angles_count": _enrolled_angles_count(db, user),
+        "biometric_vault": _biometric_vault_summary(db, user, guard),
+    }
 
 def _verify_owner_credential(user: User, guard: GuardSettings, password: str | None, current_pin: str | None) -> bool:
     if password and verify_password(password, user.password_hash):
@@ -301,7 +352,8 @@ def verify_master_pin_route(body: VerifyMasterPinIn, user: User = Depends(curren
     return {"ok": True, "configured": True}
 
 @router.post("/pin")
-def set_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def set_pin(body: PinIn, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     guard = guard_for(db, user)
     if not _verify_owner_credential(user, guard, body.password, body.current_pin):
         msg = "Incorrect account password or current Master Security PIN." if guard.pin_hash else "Your account password is incorrect."
@@ -322,7 +374,8 @@ def set_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depen
     return guard_payload(guard)
 
 @router.post("/duress-pin")
-def set_duress_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def set_duress_pin(body: PinIn, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     guard = guard_for(db, user)
     if not body.password or not verify_password(body.password, user.password_hash):
         raise HTTPException(400, "Your account password is incorrect.")
@@ -336,7 +389,8 @@ def set_duress_pin(body: PinIn, user: User = Depends(current_user), db: Session 
     return guard_payload(guard)
 
 @router.post("/duress-pin/disable")
-def disable_duress_pin(body: PasswordConfirmIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def disable_duress_pin(body: PasswordConfirmIn, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     guard = guard_for(db, user)
     if not verify_password(body.password, user.password_hash):
         raise HTTPException(400, "Your account password is incorrect.")
@@ -347,11 +401,14 @@ def disable_duress_pin(body: PasswordConfirmIn, user: User = Depends(current_use
 @router.post("/owner-face")
 async def upload_owner_face(
     file: UploadFile = File(...),
+    landmarks_json: str = Form(""),
     x_device_id: str | None = Header(default=None),
     x_master_pin: str | None = Header(default=None),
+    x_zolguard_role: str | None = Header(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
+    _require_holder_role(x_zolguard_role)
     require_trusted_device_for_profile_edit(db, user, x_device_id)
     content_type = (file.content_type or "").split(";")[0].strip().lower()
     if content_type not in {"image/jpeg", "image/png", "image/webp"}:
@@ -363,7 +420,7 @@ async def upload_owner_face(
     data = await file.read()
     if not data or len(data) > 5_000_000:
         raise HTTPException(413, "Face photo must be under 5 MB.")
-    sig = compute_face_signature(data)
+    sig = compute_face_signature(data, parse_landmark_vector(landmarks_json))
     for grant in db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id, AccessGrant.active == True)).all():  # noqa: E712
         if grant.face_signature and is_same_face(sig, grant.face_signature):
             raise HTTPException(409, f"Security conflict: This face is already assigned to accessed user '{grant.name}'. Revoke them first or use the Owner's face.")
@@ -372,6 +429,7 @@ async def upload_owner_face(
     filename = f"owner-{user.id}-{uuid4().hex}.{ext}"
     (faces_dir / filename).write_bytes(data)
     face_url = f"/uploads/faces/{filename}"
+    save_vault_blob(db, user.id, face_url, data, content_type)
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
     if not profile:
         profile = UserProfile(user_id=user.id); db.add(profile)
@@ -391,16 +449,31 @@ async def upload_owner_face(
     return {"owner_face_path": face_url, "enrolled_angles_count": len(existing_list)}
 
 
+@router.get("/owner-face/angle/{idx}")
+def get_owner_angle_image(idx: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if idx < 0 or idx > 7:
+        raise HTTPException(404, "Angle not found")
+    found = read_vault_blob(db, f"owner-angle:{user.id}:{idx}")
+    if not found:
+        raise HTTPException(404, "Angle thumbnail not saved")
+    data, ct = found
+    return Response(content=data, media_type=ct, headers={"Cache-Control": "private, max-age=300"})
+
+
 @router.post("/owner-face/enroll-pack")
 async def enroll_owner_face_pack(
     files: list[UploadFile] = File(...),
     liveness_frame: UploadFile | None = File(None),
+    landmarks_json: str = Form("[]"),
+    angles_meta: str = Form("[]"),
     x_device_id: str | None = Header(default=None),
     x_master_pin: str | None = Header(default=None),
+    x_zolguard_role: str | None = Header(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     """5-Angle + Anti-Spoof Liveness Owner Face Profile Enrollment."""
+    _require_holder_role(x_zolguard_role)
     require_trusted_device_for_profile_edit(db, user, x_device_id)
     guard = guard_for(db, user)
     if guard.pin_hash:
@@ -430,16 +503,45 @@ async def enroll_owner_face_pack(
             if not ok_live:
                 raise HTTPException(422, live_reason)
 
+    try:
+        lm_list = json.loads(landmarks_json or "[]")
+        if not isinstance(lm_list, list):
+            lm_list = []
+    except Exception:
+        lm_list = []
+    try:
+        meta_in = json.loads(angles_meta or "[]")
+        if not isinstance(meta_in, list):
+            meta_in = []
+    except Exception:
+        meta_in = []
+
     sigs: list[str] = []
+    saved_meta: list[dict] = []
+    enrolled_iso = now().isoformat()
+    default_labels = ["Front Straight", "Turn Left", "Turn Right", "Chin Up", "Live Liveness", "Extra 1", "Extra 2", "Extra 3"]
     active_user_grants = db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id, AccessGrant.active == True)).all()  # noqa: E712
-    for data, _ in raw_frames:
-        sig = compute_face_signature(data)
+    for idx, (data, ct) in enumerate(raw_frames):
+        raw_lm = lm_list[idx] if idx < len(lm_list) else None
+        lm_vec = [round(float(v), 5) for v in raw_lm] if isinstance(raw_lm, list) and len(raw_lm) >= 12 else None
+        sig = compute_face_signature(data, lm_vec)
         if not sig:
             continue
         for grant in active_user_grants:
             if grant.face_signature and is_same_face(sig, grant.face_signature):
                 raise HTTPException(409, f"Security conflict: One of the captures matches accessed user '{grant.name}'.")
         sigs.append(sig)
+        save_vault_blob(db, user.id, f"owner-angle:{user.id}:{len(saved_meta)}", data, ct)
+        m_item = meta_in[idx] if idx < len(meta_in) and isinstance(meta_in[idx], dict) else {}
+        saved_meta.append({
+            "index": len(saved_meta),
+            "label": str(m_item.get("label") or default_labels[idx % len(default_labels)])[:40],
+            "pose": str(m_item.get("pose") or "")[:64],
+            "liveness_verified": bool(m_item.get("liveness_verified", True)),
+            "landmark_engine": "mediapipe_3d" if lm_vec else "adaptive_oval",
+            "enrolled_at": enrolled_iso,
+            "url": f"/api/v1/guard/owner-face/angle/{len(saved_meta)}",
+        })
 
     if not sigs:
         raise HTTPException(422, "Could not extract clear Owner face features. Ensure good front lighting and retry.")
@@ -451,6 +553,7 @@ async def enroll_owner_face_pack(
     filename = f"owner-{user.id}-{uuid4().hex}.{ext}"
     (faces_dir / filename).write_bytes(lead_bytes)
     face_url = f"/uploads/faces/{filename}"
+    save_vault_blob(db, user.id, face_url, lead_bytes, lead_ct)
 
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
     if not profile:
@@ -459,11 +562,12 @@ async def enroll_owner_face_pack(
     profile.avatar_path = face_url
     profile.face_signature = sigs[0]
     profile.face_signatures_json = json.dumps(sigs[:8])
+    profile.owner_angles_meta_json = json.dumps(saved_meta[:8])
     guard = guard_for(db, user)
     guard.owner_face_path = face_url
     guard.updated_at = now()
     db.commit()
-    return {"ok": True, "owner_face_path": face_url, "enrolled_angles_count": len(sigs[:8])}
+    return {"ok": True, "owner_face_path": face_url, "enrolled_angles_count": len(sigs[:8]), "angles": saved_meta[:8]}
 
 
 @router.post("/liveness-check")
@@ -478,7 +582,8 @@ async def verify_live_pair(
     return {"live": ok, "message": message}
 
 @router.put("/settings")
-async def update_settings(body: GuardSettingsIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+async def update_settings(body: GuardSettingsIn, background: BackgroundTasks, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     guard = guard_for(db, user)
     if body.enabled and not guard.pin_hash:
         raise HTTPException(409, "Set an owner PIN before enabling Device Guard.")
@@ -487,6 +592,8 @@ async def update_settings(body: GuardSettingsIn, background: BackgroundTasks, us
             raise HTTPException(400, "Enter your Master Security PIN or account password to turn Device Guard off.")
     was_enabled = guard.enabled
     for key, value in body.model_dump(exclude={"password", "master_pin"}).items():
+        if key == "alarm_sound" and value not in ALLOWED_ALARM_SOUNDS:
+            value = "classic_siren"
         setattr(guard, key, value)
     guard.updated_at = now(); db.commit()
     if was_enabled != guard.enabled:
@@ -496,7 +603,8 @@ async def update_settings(body: GuardSettingsIn, background: BackgroundTasks, us
     return guard_payload(guard)
 
 @router.post("/anchor")
-def set_anchor(body: AnchorIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def set_anchor(body: AnchorIn, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     guard = guard_for(db, user)
     guard.anchor_lat = str(body.latitude)
     guard.anchor_lon = str(body.longitude)
@@ -522,7 +630,8 @@ def set_anchor(body: AnchorIn, user: User = Depends(current_user), db: Session =
     return guard_payload(guard)
 
 @router.delete("/anchor")
-def delete_anchor(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_anchor(x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     guard = guard_for(db, user)
     old_label = (guard.anchor_label or "").strip().lower()
     guard.anchor_lat = ""
@@ -652,7 +761,8 @@ def list_grants(user: User = Depends(current_user), db: Session = Depends(get_db
              "expires_at": g.expires_at, "last_used_at": g.last_used_at, "created_at": g.created_at} for g in grants]
 
 @router.post("/grants")
-async def add_grant(body: GrantIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+async def add_grant(body: GrantIn, background: BackgroundTasks, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     require_digits(body.pin)
     guard = guard_for(db, user)
     if guard.pin_hash and verify_password(body.pin, guard.pin_hash):
@@ -699,12 +809,14 @@ async def upload_grant_face(grant_id: int, background: BackgroundTasks, file: Up
     filename = f"grant-{user.id}-{grant.id}-{uuid4().hex}.{ext}"
     (faces_dir / filename).write_bytes(data)
     grant.face_path = f"/uploads/faces/{filename}"
+    save_vault_blob(db, user.id, grant.face_path, data, content_type)
     grant.face_signature = sig
     db.commit()
     return {"face_path": grant.face_path}
 
 @router.delete("/grants/{grant_id}")
-async def revoke_grant(grant_id: int, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
+async def revoke_grant(grant_id: int, background: BackgroundTasks, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     grant = db.get(AccessGrant, grant_id)
     if not grant or grant.user_id != user.id: raise HTTPException(404, "Access grant not found")
     grant.active = False
@@ -1086,6 +1198,7 @@ async def upload_incident(background: BackgroundTasks, file: UploadFile = File(.
             longitude=longitude,
         )
     (folder / filename).write_bytes(bytes_to_save)
+    save_vault_blob(db, user.id, f"evidence:{filename}", bytes_to_save, "image/jpeg" if kind == "photo" else content_type)
     incident = IntrusionIncident(user_id=user.id, unknown_person_id=person.id if person else None, kind=kind, attempts=attempts,
                                  evidence_file=filename, content_type="image/jpeg" if kind == "photo" else content_type,
                                  device_label=device_label[:160], latitude=latitude[:32], longitude=longitude[:32], alarm_triggered=alarm)
@@ -1112,8 +1225,13 @@ def incident_evidence(incident_id: int, user: User = Depends(current_user), db: 
     if not item or (item.user_id != user.id and not user.is_admin) or not item.evidence_file:
         raise HTTPException(404, "Evidence not found")
     path = evidence_path(item)
-    if not path.exists(): raise HTTPException(404, "Evidence file is no longer available")
-    return FileResponse(path, media_type=item.content_type, headers={"Cache-Control": "private, no-store"})
+    if path.exists():
+        return FileResponse(path, media_type=item.content_type, headers={"Cache-Control": "private, no-store"})
+    found = read_vault_blob(db, f"evidence:{item.evidence_file}")
+    if found:
+        data, ct = found
+        return Response(content=data, media_type=item.content_type or ct, headers={"Cache-Control": "private, no-store"})
+    raise HTTPException(404, "Evidence file is no longer available")
 
 @router.post("/incidents/{incident_id}/review")
 def review_incident(incident_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1123,11 +1241,13 @@ def review_incident(incident_id: int, user: User = Depends(current_user), db: Se
     return {"ok": True}
 
 @router.delete("/incidents/{incident_id}")
-def delete_incident(incident_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_incident(incident_id: int, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     item = db.get(IntrusionIncident, incident_id)
     if not item or item.user_id != user.id: raise HTTPException(404, "Incident not found")
     if item.evidence_file:
         evidence_path(item).unlink(missing_ok=True)
+        delete_vault_blob(db, f"evidence:{item.evidence_file}")
     db.delete(item); db.commit()
     return {"ok": True}
 
@@ -1138,6 +1258,7 @@ async def upload_log_face(
     file: UploadFile = File(...),
     latitude: str = Form(""),
     longitude: str = Form(""),
+    landmarks_json: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -1151,7 +1272,10 @@ async def upload_log_face(
     ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[content_type]
     filename = f"log-{user.id}-{log.id}-{uuid4().hex}.{ext}"
     (folder / filename).write_bytes(data)
+    save_vault_blob(db, user.id, f"logface:{filename}", data, content_type)
     log.face_file = filename
+    guard = guard_for(db, user)
+    lm_vec = parse_landmark_vector(landmarks_json)
     mismatch = False
     owner_mismatch = False
     unreadable = False
@@ -1160,7 +1284,7 @@ async def upload_log_face(
     if log.outcome == "owner":
         profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
         if profile and (profile.face_signature or profile.face_signatures_json):
-            live_sig = compute_face_signature(data)
+            live_sig = compute_face_signature(data, lm_vec)
             similarity = match_face_gallery(live_sig, profile.face_signatures_json or "", profile.face_signature or "")
             if similarity < 0.42:
                 owner_mismatch = True
@@ -1171,18 +1295,19 @@ async def upload_log_face(
                 except Exception: actions = []
                 actions.append({"at": now().isoformat(), "page": "Owner Face Security", "action": f"NON-OWNER FACE DETECTED ON OWNER PIN ({pct}% match) — photo & GPS saved"})
                 log.actions_json = json.dumps(actions)
-                guard = guard_for(db, user)
                 latitude, longitude = _best_gps_for_user(db, user, latitude, longitude)
                 person = match_or_create_unknown_person(db, user, data, filename)
                 stamped_owner = stamp_geotag_on_image(
                     data,
                     subject_label=f"{person.label} (Used Owner PIN)",
-                    app_name="SentinelAI",
+                    app_name="ZolGuard",
                     device_label=log.device_label or "Device",
                     latitude=latitude,
                     longitude=longitude,
                 )
                 (folder / filename).write_bytes(stamped_owner)
+                save_vault_blob(db, user.id, f"logface:{filename}", stamped_owner, "image/jpeg")
+                save_vault_blob(db, user.id, f"evidence:{filename}", stamped_owner, "image/jpeg")
                 owner_inc = IntrusionIncident(
                     user_id=user.id, unknown_person_id=person.id, kind="photo", app_name="SentinelAI", attempts=0,
                     evidence_file=filename, content_type="image/jpeg",
@@ -1222,10 +1347,11 @@ async def upload_log_face(
                 attachments=[(f"unreadable-{log.id}.{ext}", data, content_type)],
                 action="Mobile was locked immediately. Review captured snapshot in Evidence & Map.",
             )
+            save_vault_blob(db, user.id, f"evidence:{filename}", data, content_type)
             unreadable_inc = IntrusionIncident(
                 user_id=user.id, kind="photo", attempts=1, evidence_file=filename, content_type=content_type,
                 device_label=f"Guest face unreadable ({log.actor}): {read_reason}"[:160],
-                alarm_triggered=True,
+                alarm_triggered=bool(guard.alarm_enabled and not guard.stealth_non_owner),
             )
             db.add(unreadable_inc)
         elif grant and not grant.face_path:
@@ -1234,9 +1360,10 @@ async def upload_log_face(
             grant_fname = f"quick-{user.id}-{grant.id}-{uuid4().hex}.{ext}"
             (faces_dir / grant_fname).write_bytes(data)
             grant.face_path = f"/uploads/faces/{grant_fname}"
-            grant.face_signature = compute_face_signature(data)
+            save_vault_blob(db, user.id, grant.face_path, data, content_type)
+            grant.face_signature = compute_face_signature(data, lm_vec)
         elif grant and grant.face_signature:
-            live_sig = compute_face_signature(data)
+            live_sig = compute_face_signature(data, lm_vec)
             similarity = face_similarity(live_sig, grant.face_signature)
             if similarity < 0.45:
                 mismatch = True
@@ -1246,20 +1373,29 @@ async def upload_log_face(
                 actions.append({"at": now().isoformat(), "page": "Face Security", "action": f"FACE MISMATCH ({round(similarity * 100)}% match) — lockdown triggered"})
                 log.actions_json = json.dumps(actions)
                 log.ended_at = now()
-                guard = guard_for(db, user)
+                save_vault_blob(db, user.id, f"evidence:{filename}", data, content_type)
                 await record_event(db, user, "Face mismatch on granted unlock", "critical",
                                    f"Someone unlocked with {grant.name}'s PIN, but their live face did not match ({round(similarity * 100)}% match).",
                                    background=background, email=guard.email_alerts, notify_admins=True,
                                    attachments=[(f"mismatch-{log.id}.{ext}", data, content_type)],
-                                   action="Device locked down and buzz alarm triggered.")
+                                   action="Device locked down." if guard.stealth_non_owner else "Device locked down and buzz alarm triggered.")
                 mismatch_inc = IntrusionIncident(
                     user_id=user.id, kind="photo", attempts=1, evidence_file=filename, content_type=content_type,
                     device_label=f"Face mismatch ({grant.name}, {round(similarity * 100)}% match)"[:160],
-                    alarm_triggered=True,
+                    alarm_triggered=bool(guard.alarm_enabled and not guard.stealth_non_owner),
                 )
                 db.add(mismatch_inc)
     db.commit()
-    return {"ok": True, "face_verified": not mismatch and not unreadable, "mismatch": mismatch, "owner_mismatch": owner_mismatch, "unreadable": unreadable, "reason": reason, "similarity": similarity}
+    return {
+        "ok": True,
+        "face_verified": not mismatch and not unreadable,
+        "mismatch": mismatch,
+        "owner_mismatch": owner_mismatch,
+        "unreadable": unreadable,
+        "stealth": bool(guard.stealth_non_owner),
+        "reason": reason,
+        "similarity": similarity,
+    }
 
 @router.post("/duress-beacon")
 async def duress_beacon(background: BackgroundTasks, file: UploadFile | None = File(default=None),
@@ -1275,6 +1411,7 @@ async def duress_beacon(background: BackgroundTasks, file: UploadFile | None = F
             folder = Path(get_settings().evidence_dir); folder.mkdir(parents=True, exist_ok=True)
             filename = f"duress-{user.id}-{uuid4().hex}.{EVIDENCE_TYPES[content_type]}"
             (folder / filename).write_bytes(data)
+            save_vault_blob(db, user.id, f"evidence:{filename}", data, content_type)
             attachments = [(filename, data, content_type)]
     incident = IntrusionIncident(user_id=user.id, kind="photo" if filename else "attempt", attempts=0, evidence_file=filename, content_type=content_type,
                                  device_label=device_label[:160], latitude=latitude[:32], longitude=longitude[:32], alarm_triggered=False)
@@ -1291,8 +1428,13 @@ def get_log_face(log_id: int, user: User = Depends(current_user), db: Session = 
     if not log or (log.user_id != user.id and not user.is_admin) or not log.face_file:
         raise HTTPException(404, "Face capture not found")
     path = Path(get_settings().evidence_dir) / log.face_file
-    if not path.exists(): raise HTTPException(404, "Face capture missing")
-    return FileResponse(path, headers={"Cache-Control": "private, no-store"})
+    if path.exists():
+        return FileResponse(path, headers={"Cache-Control": "private, no-store"})
+    found = read_vault_blob(db, f"logface:{log.face_file}")
+    if found:
+        data, ct = found
+        return Response(content=data, media_type=ct, headers={"Cache-Control": "private, no-store"})
+    raise HTTPException(404, "Face capture missing")
 
 @router.post("/logs/{log_id}/activity")
 def append_log_activity(log_id: int, body: LogActivityIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1417,6 +1559,7 @@ async def record_device_monitor_snapshot(
         longitude=longitude,
     )
     (ev_dir / fname).write_bytes(stamped)
+    save_vault_blob(db, user.id, f"evidence:{fname}", stamped, "image/jpeg")
 
     inc = IntrusionIncident(
         user_id=user.id,
@@ -1497,6 +1640,7 @@ async def record_device_monitor_video(
     ev_dir.mkdir(parents=True, exist_ok=True)
     fname = f"screenrec-{user.id}-{uuid4().hex[:10]}.{ext}"
     (ev_dir / fname).write_bytes(content)
+    save_vault_blob(db, user.id, f"evidence:{fname}", content, content_type)
 
     inc = IntrusionIncident(
         user_id=user.id,
@@ -1583,9 +1727,13 @@ def get_unknown_user_photo(person_id: int, user: User = Depends(current_user), d
     if not person or (person.user_id != user.id and not user.is_admin) or not person.sample_photo_file:
         raise HTTPException(404, "Person photo not found")
     path = Path(get_settings().evidence_dir) / person.sample_photo_file
-    if not path.exists():
-        raise HTTPException(404, "Photo missing")
-    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    if path.exists():
+        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    found = read_vault_blob(db, f"evidence:{person.sample_photo_file}") or read_vault_blob(db, f"logface:{person.sample_photo_file}")
+    if found:
+        data, ct = found
+        return Response(content=data, media_type=ct or "image/jpeg", headers={"Cache-Control": "private, no-store"})
+    raise HTTPException(404, "Photo missing")
 
 
 class RenameUnknownIn(BaseModel):
@@ -1603,7 +1751,8 @@ def rename_unknown_user(person_id: int, body: RenameUnknownIn, user: User = Depe
 
 
 @router.delete("/unknown-users/{person_id}")
-def delete_unknown_user(person_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_unknown_user(person_id: int, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    _require_holder_role(x_zolguard_role)
     person = db.get(UnknownPerson, person_id)
     if not person or person.user_id != user.id:
         raise HTTPException(404, "Folder not found")
@@ -1613,9 +1762,11 @@ def delete_unknown_user(person_id: int, user: User = Depends(current_user), db: 
     for inc in items:
         if inc.evidence_file:
             evidence_path(inc).unlink(missing_ok=True)
+            delete_vault_blob(db, f"evidence:{inc.evidence_file}")
         db.delete(inc)
     if person.sample_photo_file:
         (Path(get_settings().evidence_dir) / person.sample_photo_file).unlink(missing_ok=True)
+        delete_vault_blob(db, f"evidence:{person.sample_photo_file}")
     db.delete(person)
     db.commit()
     return {"ok": True, "deleted": True}
@@ -1624,10 +1775,12 @@ def delete_unknown_user(person_id: int, user: User = Depends(current_user), db: 
 @router.post("/unknown-persons/{person_id}/mark-safe-owner")
 def mark_unknown_as_owner_learn_angle(
     person_id: int,
+    x_zolguard_role: str | None = Header(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     """Owner confirms an Unknown User capture was actually them — teaches this lighting/angle to profile & clears false folder."""
+    _require_holder_role(x_zolguard_role)
     person = db.get(UnknownPerson, person_id)
     if not person or person.user_id != user.id:
         raise HTTPException(404, "Folder not found")
@@ -1657,9 +1810,11 @@ def mark_unknown_as_owner_learn_angle(
     for inc in items_inc:
         if inc.evidence_file:
             evidence_path(inc).unlink(missing_ok=True)
+            delete_vault_blob(db, f"evidence:{inc.evidence_file}")
         db.delete(inc)
     if person.sample_photo_file:
         (Path(get_settings().evidence_dir) / person.sample_photo_file).unlink(missing_ok=True)
+        delete_vault_blob(db, f"evidence:{person.sample_photo_file}")
     db.delete(person)
     db.commit()
     return {"ok": True, "learned_angles": learned}

@@ -5,6 +5,7 @@ import { isAlarmActive, notifyDevice, startAlarm, stopAlarm } from '../lib/alarm
 import { api, apiError } from '../lib/api'
 import { loadPersistentShieldPrefs } from '../lib/backgroundShield'
 import { authenticateWithDeviceBiometric, getDeviceLabel, getLocalBiometricState } from '../lib/biometric'
+import { analyzeVideoLandmarks } from '../lib/faceLandmarks'
 
 type UnlockResponse = {
   result: 'owner' | 'granted' | 'denied' | 'duress'
@@ -278,7 +279,7 @@ export function GuardLockOverlay({
     void client.invalidateQueries({ queryKey: ['alerts'] })
   }, [acquireStream, client])
 
-  const captureUnlockFace = useCallback(async (logId: number): Promise<{ ok: boolean; mismatch?: boolean; spoof?: boolean; unreadable?: boolean; reason?: string }> => {
+  const captureUnlockFace = useCallback(async (logId: number): Promise<{ ok: boolean; mismatch?: boolean; spoof?: boolean; unreadable?: boolean; stealth?: boolean; reason?: string }> => {
     try {
       const acquired = await acquireStream()
       if (!acquired) return { ok: false, unreadable: true, reason: 'Front camera is unavailable or permission was denied.' }
@@ -297,6 +298,7 @@ export function GuardLockOverlay({
         canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
         return new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85))
       }
+      const lmSnap = await analyzeVideoLandmarks(video)
       const blob = await grab()
       await new Promise((r) => setTimeout(r, 380))
       const liveBlob = await grab()
@@ -334,8 +336,11 @@ export function GuardLockOverlay({
           form.append('latitude', loc.lat)
           form.append('longitude', loc.lon)
         }
-        const { data } = await api.post<{ face_verified?: boolean; mismatch?: boolean; owner_mismatch?: boolean; unreadable?: boolean; reason?: string }>(`/guard/logs/${logId}/face`, form)
-        return { ok: Boolean(data.face_verified), mismatch: data.mismatch, unreadable: data.unreadable, reason: data.reason }
+        if (lmSnap?.detected && lmSnap.geometryVec.length >= 12) {
+          form.append('landmarks_json', JSON.stringify(lmSnap.geometryVec))
+        }
+        const { data } = await api.post<{ face_verified?: boolean; mismatch?: boolean; owner_mismatch?: boolean; unreadable?: boolean; stealth?: boolean; reason?: string }>(`/guard/logs/${logId}/face`, form)
+        return { ok: Boolean(data.face_verified), mismatch: data.mismatch, unreadable: data.unreadable, stealth: Boolean(data.stealth), reason: data.reason }
       }
       return { ok: false, unreadable: true, reason: 'Captured camera snapshot was empty.' }
     } catch {
@@ -410,14 +415,19 @@ export function GuardLockOverlay({
         if (data.log_id) {
           const check = await captureUnlockFace(data.log_id)
           if (check.spoof || (data.result === 'granted' && (!check.ok || check.unreadable || check.mismatch))) {
-            startAlarm()
-            setAlarmOn(true)
+            const useStealth = Boolean(check.stealth && !check.spoof)
+            if (!useStealth) {
+              startAlarm()
+              setAlarmOn(true)
+            }
             setError(
               check.spoof
                 ? `ANTI-SPOOF LOCKED: ${check.reason || 'Printed photo / flat screen detected!'}`
                 : check.unreadable
-                  ? `DEVICE LOCKED: Face was not read properly (${check.reason || 'camera covered or unclear'}). Mobile locked immediately & alarm active.`
-                  : `SECURITY ERROR: ${check.reason || 'Live face does not match the authorised person!'} Device locked & buzz alarm active.`,
+                  ? `DEVICE LOCKED: Face was not read properly (${check.reason || 'camera covered or unclear'}). Mobile locked immediately.`
+                  : useStealth
+                    ? `SECURITY LOCKED: ${check.reason || 'Live face does not match authorized guest.'} (Stealth photo saved silently.)`
+                    : `SECURITY ERROR: ${check.reason || 'Live face does not match the authorised person!'} Device locked & buzz alarm active.`,
             )
             void notifyDevice(
               check.spoof ? 'ZolGuard Spoof Alert' : 'ZolGuard Guest Verification Lock',

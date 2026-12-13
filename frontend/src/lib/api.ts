@@ -103,6 +103,13 @@ api.interceptors.request.use((config) => {
   if (token) config.headers.Authorization = `Bearer ${token}`
   const deviceId = getClientDeviceId()
   if (deviceId) config.headers['X-Device-Id'] = deviceId
+  if (typeof window !== 'undefined') {
+    const isHandoff = Boolean(sessionStorage.getItem('sentinel_handoff_session'))
+    const isGuest = Boolean(sessionStorage.getItem('sentinel_access_log_id') && sessionStorage.getItem('sentinel_access_actor'))
+    if (isHandoff || isGuest) {
+      config.headers['X-ZolGuard-Role'] = 'guest'
+    }
+  }
   return config
 })
 
