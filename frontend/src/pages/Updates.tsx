@@ -101,6 +101,7 @@ type ChangelogEntry = { sha: string; message: string; date: string }
 type ApkInfo = {
   available: boolean
   version_ts: number
+  version_code?: number
   version_name?: string
   release_notes?: string
   changelog?: ChangelogEntry[]
@@ -116,6 +117,7 @@ export function Updates() {
   const [copied, setCopied] = useState(false)
   const installedBuildTs = typeof __APP_BUILD_TS__ === 'number' ? __APP_BUILD_TS__ : 0
   const installedVersionName = typeof __APP_VERSION_NAME__ === 'string' ? __APP_VERSION_NAME__ : 'Installed Build'
+  const installedVersionCode = typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 0
 
   const apkInfo = useQuery({
     queryKey: ['apk-info'],
@@ -126,12 +128,15 @@ export function Updates() {
   const downloadHref = rawDownload.startsWith('http') ? rawDownload : `${API_ORIGIN}${rawDownload}`
   const shareUrl = apkInfo.data?.share_url || 'https://sentinelai-backend-wlsj.onrender.com/download/sentinelai.apk'
 
-  // True version check: compare real compiled APK timestamp vs server release timestamp (never fake on click)
-  const hasAndroidUpdate = Boolean(
-    apkInfo.data?.available &&
-      apkInfo.data.version_ts > 0 &&
-      apkInfo.data.version_ts > installedBuildTs + 180,
-  )
+  // Compare Android versionCode when available so OTA never triggers a lower-versionCode downgrade
+  const isNewerThanInstalled = (info?: ApkInfo | null): boolean => {
+    if (!info?.available) return false
+    if (info.version_code && installedVersionCode > 0) {
+      return info.version_code > installedVersionCode
+    }
+    return info.version_ts > 0 && info.version_ts > installedBuildTs + 180
+  }
+  const hasAndroidUpdate = isNewerThanInstalled(apkInfo.data)
   const buildDate = apkInfo.data?.version_ts ? formatLocalDateTime(apkInfo.data.version_ts) : 'Waiting for cloud release...'
   const installedDate = installedBuildTs ? formatLocalDateTime(installedBuildTs) : 'Unknown'
   const sizeMb = apkInfo.data?.size_bytes ? (apkInfo.data.size_bytes / 1_000_000).toFixed(2) : '0.00'
@@ -143,10 +148,10 @@ export function Updates() {
 
   const handleCheck = async () => {
     const res = await apkInfo.refetch()
-    if (res.data?.available && res.data.version_ts > installedBuildTs + 180) {
-      setCheckedMsg(`New update available: ${res.data.version_name || 'ZolGuard Android'} (${(res.data.size_bytes / 1_000_000).toFixed(2)} MB). Download and install the APK to update.`)
+    if (isNewerThanInstalled(res.data)) {
+      setCheckedMsg(`New update available: ${res.data?.version_name || 'ZolGuard Android'} (${((res.data?.size_bytes || 0) / 1_000_000).toFixed(2)} MB). Download and install the APK to update.`)
     } else if (res.data?.available) {
-      setCheckedMsg('Your installed ZolGuard build matches the latest release.')
+      setCheckedMsg('Your installed ZolGuard build matches or is newer than the latest cloud release.')
     } else {
       setCheckedMsg('Cloud release is currently building on GitHub Actions. Check again in 1–2 minutes.')
     }

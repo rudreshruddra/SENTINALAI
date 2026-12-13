@@ -136,7 +136,7 @@ def _fetch_github_release_apk() -> dict | None:
     try:
         req = urllib.request.Request(
             GITHUB_RELEASE_API,
-            headers={"Accept": "application/vnd.github+json", "User-Agent": "SentinelAI-Backend"},
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "ZolGuard-Backend"},
         )
         with urllib.request.urlopen(req, timeout=5) as resp:
             rel = json.loads(resp.read().decode("utf-8"))
@@ -149,12 +149,18 @@ def _fetch_github_release_apk() -> dict | None:
             version_ts = int(datetime.fromisoformat(updated_str.replace("Z", "+00:00")).timestamp())
         except Exception:
             version_ts = int(time.time())
+        rel_name = rel.get("name") or "ZolGuard Android Latest"
+        rel_body = rel.get("body") or "Latest 24/7 Cloud ZolGuard Android APK."
+        import re as _re
+        vc_match = _re.search(r"versionCode\s+(\d+)", rel_body) or _re.search(r"Build\s*#(\d+)", rel_name)
+        version_code = int(vc_match.group(1)) if vc_match else 0
         changelog = _fetch_recent_changelog()
         info = {
             "available": True,
             "version_ts": version_ts,
-            "version_name": rel.get("name") or "SentinelAI Android Latest",
-            "release_notes": rel.get("body") or "Latest 24/7 Cloud SentinelAI Android APK.",
+            "version_code": version_code,
+            "version_name": rel_name,
+            "release_notes": rel_body,
             "changelog": changelog,
             "size_bytes": int(apk_asset.get("size") or 0),
             "download_url": "/download/sentinelai.apk",
@@ -176,7 +182,8 @@ def apk_info():
         return {
             "available": True,
             "version_ts": int(stat.st_mtime),
-            "version_name": "SentinelAI Android (Local Build)",
+            "version_code": 0,
+            "version_name": "ZolGuard Android (Local Build)",
             "release_notes": "Latest local APK build ready for wireless install.",
             "size_bytes": stat.st_size,
             "download_url": "/download/sentinelai.apk",

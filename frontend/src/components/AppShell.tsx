@@ -126,7 +126,7 @@ export function AppShell() {
 
   const apkInfo = useQuery({
     queryKey: ['apk-info'],
-    queryFn: async () => (await api.get<{ available: boolean; version_ts: number; size_bytes: number; download_url: string }>('/public/apk-info')).data,
+    queryFn: async () => (await api.get<{ available: boolean; version_ts: number; version_code?: number; size_bytes: number; download_url: string }>('/public/apk-info')).data,
     refetchInterval: 60000,
   })
   const authCfg = useQuery({
@@ -135,11 +135,13 @@ export function AppShell() {
     staleTime: 300_000,
   })
   const installedBuildTs = typeof __APP_BUILD_TS__ === 'number' ? __APP_BUILD_TS__ : 0
+  const installedVersionCode = typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 0
   const hasNewApk = Boolean(
     isAndroidNativeApp() &&
       apkInfo.data?.available &&
-      apkInfo.data.version_ts > 0 &&
-      apkInfo.data.version_ts > installedBuildTs + 180,
+      (apkInfo.data.version_code && installedVersionCode > 0
+        ? apkInfo.data.version_code > installedVersionCode
+        : apkInfo.data.version_ts > 0 && apkInfo.data.version_ts > installedBuildTs + 180),
   )
 
   const needsSecurityVerification = Boolean(

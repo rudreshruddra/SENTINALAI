@@ -21,11 +21,15 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Compute monotonic Android OTA versionCode
+        run: |
+          echo "ANDROID_VERSION_CODE=$((200 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_NAME=1.2.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+
       - name: Build frontend & sync Capacitor Android
         env:
           VITE_API_URL: ${{ vars.PROD_API_URL || 'https://sentinelai-backend-wlsj.onrender.com/api/v1' }}
           VITE_WS_URL: ${{ vars.PROD_WS_URL || 'wss://sentinelai-backend-wlsj.onrender.com/api/v1/ws' }}
-          ANDROID_VERSION_NAME: 1.1.${{ github.run_number }}
         run: |
           npm ci --prefix frontend
           npm run --prefix frontend android:sync
@@ -61,9 +65,6 @@ jobs:
           fi
 
       - name: Build Signed Release APK & AAB
-        env:
-          ANDROID_VERSION_CODE: ${{ github.run_number }}
-          ANDROID_VERSION_NAME: 1.1.${{ github.run_number }}
         run: |
           echo "sdk.dir=${ANDROID_HOME:-/usr/local/lib/android/sdk}" > frontend/android/local.properties
           chmod +x frontend/android/gradlew
@@ -104,8 +105,8 @@ jobs:
         run: |
           cp frontend/android/app/build/outputs/apk/release/app-release.apk SentinelAI.apk
           TAG="latest-apk"
-          TITLE="SentinelAI Android App (Build #${GITHUB_RUN_NUMBER})"
-          NOTES="Automatic 24/7 Cloud Android build from commit ${GITHUB_SHA::7}. Connected to https://sentinelai-backend-wlsj.onrender.com — works on any Android phone over 4G/5G/Wi-Fi with no laptop or USB required."
+          TITLE="ZolGuard Android App (v${ANDROID_VERSION_NAME} · Build #${GITHUB_RUN_NUMBER})"
+          NOTES="Automatic 24/7 Cloud Android build from commit ${GITHUB_SHA::7} (versionCode ${ANDROID_VERSION_CODE}). Connected to https://sentinelai-backend-wlsj.onrender.com — works on any Android phone over 4G/5G/Wi-Fi with no laptop or USB required."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" SentinelAI.apk --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
