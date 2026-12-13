@@ -116,7 +116,7 @@ export function cleanSmsError(err: unknown, fallback = 'Could not send SMS OTP. 
   }
   const stripped = raw.replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?/gi, '').trim()
   if (!stripped || /^error$/i.test(stripped)) {
-    return 'SMS OTP could not be sent from this device view. Tap "Verify & Link Phone via Email OTP" right below.'
+    return 'SMS check is not supported inside this mobile view — tap "Verify & Link Phone via Email OTP" below, or verify SMS once in Chrome browser.'
   }
   return stripped || fallback
 }

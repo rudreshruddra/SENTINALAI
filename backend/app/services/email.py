@@ -46,12 +46,13 @@ def alert_email(title: str, lines: list[str], action: str | None = None) -> tupl
 
 
 def _parse_sender(raw: str, default_name: str) -> tuple[str, str]:
-    match = re.match(r"^\s*(?:\"([^\"]+)\"|([^<]+?))?\s*<\s*([^>\s]+)\s*>\s*$", raw or "")
-    if match:
-        name = (match.group(1) or match.group(2) or default_name).strip()
-        email = match.group(3).strip()
-        return name, email
-    return default_name, (raw or "").strip()
+    from email.utils import parseaddr
+    cleaned = (raw or "").strip().strip("'\"")
+    name, addr = parseaddr(cleaned)
+    if not addr or "@" not in addr:
+        found = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", cleaned)
+        addr = found.group(0) if found else ""
+    return (name or default_name).strip(), addr.strip()
 
 
 def send_email_detailed(to: list[str] | str, subject: str, html_body: str, text_body: str,
