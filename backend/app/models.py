@@ -18,6 +18,7 @@ class User(Base):
     phone_verified: Mapped[bool] = mapped_column(Boolean, default=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
+    has_local_password: Mapped[bool] = mapped_column(Boolean, default=True)
     locked_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)
     token_version: Mapped[int] = mapped_column(Integer, default=0)
     last_login_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True)

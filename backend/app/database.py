@@ -39,6 +39,7 @@ _TABLE_MIGRATIONS = {
         "phone_verified": ("BOOLEAN DEFAULT FALSE", "BOOLEAN DEFAULT 0"),
         "is_active": ("BOOLEAN DEFAULT TRUE", "BOOLEAN DEFAULT 1"),
         "failed_logins": ("INTEGER DEFAULT 0", "INTEGER DEFAULT 0"),
+        "has_local_password": ("BOOLEAN DEFAULT TRUE", "BOOLEAN DEFAULT 1"),
         "locked_until": ("TIMESTAMP WITH TIME ZONE", "DATETIME"),
         "token_version": ("INTEGER DEFAULT 0", "INTEGER DEFAULT 0"),
         "last_login_at": ("TIMESTAMP WITH TIME ZONE", "DATETIME"),

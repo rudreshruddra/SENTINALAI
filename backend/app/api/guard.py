@@ -219,7 +219,12 @@ def match_or_create_unknown_person(
     if best_person is not None:
         best_person.last_seen_at = now()
         best_person.total_sightings = (best_person.total_sightings or 0) + 1
-        if not best_person.sample_photo_file and sample_filename:
+        old_sample = best_person.sample_photo_file or ""
+        old_exists = bool(old_sample) and (
+            (Path(get_settings().evidence_dir) / old_sample).exists()
+            or read_vault_blob(db, f"evidence:{old_sample}") is not None
+        )
+        if sample_filename and (not old_sample or not old_exists):
             best_person.sample_photo_file = sample_filename
         db.flush()
         return best_person
@@ -355,7 +360,8 @@ def verify_master_pin_route(body: VerifyMasterPinIn, user: User = Depends(curren
 def set_pin(body: PinIn, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_holder_role(x_zolguard_role)
     guard = guard_for(db, user)
-    if not _verify_owner_credential(user, guard, body.password, body.current_pin):
+    needs_credential = bool(guard.pin_hash) or bool(getattr(user, "has_local_password", True))
+    if needs_credential and not _verify_owner_credential(user, guard, body.password, body.current_pin):
         msg = "Incorrect account password or current Master Security PIN." if guard.pin_hash else "Your account password is incorrect."
         raise HTTPException(400, msg)
     require_digits(body.pin)
@@ -1589,7 +1595,13 @@ async def record_device_monitor_snapshot(
         f"Live Device Monitor matched '{person.label}' while '{app_name}' ({package_name or 'android'}) was open on {device_label}{loc_str}. Saved to {person.label} folder & Evidence.",
         background=background,
         email=guard.email_alerts,
-        extra={"incident_id": inc.id, "unknown_person_id": person.id, "unknown_person_label": person.label},
+        extra={
+            "incident_id": inc.id,
+            "unknown_person_id": person.id,
+            "unknown_person_label": person.label,
+            "stealth": bool(guard.stealth_non_owner),
+            "alarm_triggered": False,
+        },
     )
     return {
         "ok": True,
@@ -1661,6 +1673,7 @@ async def record_device_monitor_video(
     db.refresh(inc)
 
     who = person.label if person else "Non-Owner"
+    guard = guard_for(db, user)
     await record_event(
         db,
         user,
@@ -1668,7 +1681,12 @@ async def record_device_monitor_video(
         "high",
         f"Saved background screen activity video for {who} while using {app_name} ({package_name or 'android'}) on {device_label}.",
         background=background,
-        extra={"incident_id": inc.id, "unknown_person_id": person.id if person else None},
+        extra={
+            "incident_id": inc.id,
+            "unknown_person_id": person.id if person else None,
+            "stealth": bool(guard.stealth_non_owner),
+            "alarm_triggered": False,
+        },
     )
     return {"ok": True, "incident_id": inc.id, "unknown_person_id": person.id if person else None}
 
@@ -1724,15 +1742,31 @@ def list_unknown_users(user: User = Depends(current_user), db: Session = Depends
 @router.get("/unknown-users/{person_id}/photo")
 def get_unknown_user_photo(person_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     person = db.get(UnknownPerson, person_id)
-    if not person or (person.user_id != user.id and not user.is_admin) or not person.sample_photo_file:
+    if not person or (person.user_id != user.id and not user.is_admin):
         raise HTTPException(404, "Person photo not found")
-    path = Path(get_settings().evidence_dir) / person.sample_photo_file
-    if path.exists():
-        return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
-    found = read_vault_blob(db, f"evidence:{person.sample_photo_file}") or read_vault_blob(db, f"logface:{person.sample_photo_file}")
-    if found:
-        data, ct = found
-        return Response(content=data, media_type=ct or "image/jpeg", headers={"Cache-Control": "private, no-store"})
+    candidates = [person.sample_photo_file] if person.sample_photo_file else []
+    recent_photos = db.scalars(
+        select(IntrusionIncident.evidence_file)
+        .where(
+            IntrusionIncident.user_id == person.user_id,
+            IntrusionIncident.unknown_person_id == person.id,
+            IntrusionIncident.kind == "photo",
+            IntrusionIncident.evidence_file != "",
+        )
+        .order_by(IntrusionIncident.created_at.desc())
+        .limit(5)
+    ).all()
+    for f in recent_photos:
+        if f and f not in candidates:
+            candidates.append(f)
+    for fname in candidates:
+        path = Path(get_settings().evidence_dir) / fname
+        if path.exists():
+            return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+        found = read_vault_blob(db, f"evidence:{fname}") or read_vault_blob(db, f"logface:{fname}")
+        if found:
+            data, ct = found
+            return Response(content=data, media_type=ct or "image/jpeg", headers={"Cache-Control": "private, no-store"})
     raise HTTPException(404, "Photo missing")
 
 

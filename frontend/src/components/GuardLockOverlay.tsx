@@ -222,7 +222,39 @@ export function GuardLockOverlay({
       let blob: Blob | null = null
       let filename = kind === 'photo' ? 'intruder.jpg' : 'intruder.webm'
 
-      if (kind === 'photo') {
+      let effectiveKind = kind
+      if (kind === 'video' && typeof MediaRecorder !== 'undefined') {
+        for (let i = 0; i < 10 && (!video || !video.videoWidth || video.readyState < 2); i++) {
+          await new Promise((r) => setTimeout(r, 60))
+        }
+        const mime = MediaRecorder.isTypeSupported('video/mp4')
+          ? 'video/mp4'
+          : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
+            ? 'video/webm;codecs=vp8'
+            : MediaRecorder.isTypeSupported('video/webm')
+              ? 'video/webm'
+              : ''
+        try {
+          const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+          const chunks: BlobPart[] = []
+          recorder.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data) }
+          const finished = new Promise<Blob>((resolve) => {
+            recorder.onstop = () => resolve(new Blob(chunks, { type: (mime || 'video/webm').split(';')[0] }))
+          })
+          recorder.start(400)
+          await new Promise((r) => setTimeout(r, Math.max(3, Math.min(seconds, 15)) * 1000))
+          if (recorder.state !== 'inactive') recorder.stop()
+          blob = await finished
+          if (blob.type.includes('mp4')) filename = 'intruder.mp4'
+        } catch {
+          blob = null
+        }
+      }
+
+      // If video recording was unsupported or 0 bytes on WebView, guarantee photo proof fallback
+      if (!blob || blob.size === 0) {
+        effectiveKind = 'photo'
+        filename = 'intruder.jpg'
         for (let i = 0; i < 10 && (!video || !video.videoWidth || video.readyState < 2); i++) {
           await new Promise((r) => setTimeout(r, 60))
         }
@@ -247,31 +279,12 @@ export function GuardLockOverlay({
             }, 'image/jpeg', 0.86)
           })
         }
-      } else if (typeof MediaRecorder !== 'undefined') {
-        const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
-          ? 'video/webm;codecs=vp8'
-          : MediaRecorder.isTypeSupported('video/webm')
-            ? 'video/webm'
-            : MediaRecorder.isTypeSupported('video/mp4')
-              ? 'video/mp4'
-              : ''
-        const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
-        const chunks: BlobPart[] = []
-        recorder.ondataavailable = (ev) => { if (ev.data.size > 0) chunks.push(ev.data) }
-        const finished = new Promise<Blob>((resolve) => {
-          recorder.onstop = () => resolve(new Blob(chunks, { type: (mime || 'video/webm').split(';')[0] }))
-        })
-        recorder.start()
-        await new Promise((r) => setTimeout(r, Math.max(3, Math.min(seconds, 15)) * 1000))
-        if (recorder.state !== 'inactive') recorder.stop()
-        blob = await finished
-        if (blob.type.includes('mp4')) filename = 'intruder.mp4'
       }
 
       if (blob && blob.size > 0) {
         const form = new FormData()
-        form.append('file', new File([blob], filename, { type: blob.type || (kind === 'photo' ? 'image/jpeg' : 'video/webm') }))
-        form.append('kind', kind)
+        form.append('file', new File([blob], filename, { type: blob.type || (effectiveKind === 'photo' ? 'image/jpeg' : 'video/webm') }))
+        form.append('kind', effectiveKind)
         form.append('attempts', String(attemptCount))
         form.append('device_label', deviceLabel)
         form.append('latitude', loc.lat)
@@ -297,7 +310,7 @@ export function GuardLockOverlay({
     void client.invalidateQueries({ queryKey: ['alerts'] })
   }, [acquireStream, client])
 
-  const captureUnlockFace = useCallback(async (logId: number): Promise<{ ok: boolean; mismatch?: boolean; spoof?: boolean; unreadable?: boolean; stealth?: boolean; reason?: string }> => {
+  const captureUnlockFace = useCallback(async (logId: number, outcome: 'owner' | 'granted' = 'granted'): Promise<{ ok: boolean; mismatch?: boolean; spoof?: boolean; unreadable?: boolean; stealth?: boolean; reason?: string }> => {
     try {
       const acquired = await acquireStream()
       if (!acquired) return { ok: false, unreadable: true, reason: 'Front camera is unavailable or permission was denied.' }
@@ -314,17 +327,32 @@ export function GuardLockOverlay({
         canvas.width = video.videoWidth
         canvas.height = video.videoHeight
         canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
-        return new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.85))
+        return new Promise<Blob | null>((resolve) => {
+          canvas.toBlob((b) => {
+            if (b && b.size > 0) return resolve(b)
+            try {
+              const b64 = canvas.toDataURL('image/jpeg', 0.85).split(',')[1] || ''
+              if (!b64) return resolve(null)
+              const bin = atob(b64)
+              const arr = new Uint8Array(bin.length)
+              for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j)
+              resolve(new Blob([arr], { type: 'image/jpeg' }))
+            } catch {
+              resolve(null)
+            }
+          }, 'image/jpeg', 0.85)
+        })
       }
       const lmSnap = await analyzeVideoLandmarks(video)
       const blob = await grab()
-      await new Promise((r) => setTimeout(r, 380))
+      await new Promise((r) => setTimeout(r, 420))
       const liveBlob = await grab()
       if (acquired.temporary) {
         acquired.stream.getTracks().forEach((t) => t.stop())
       }
       if (blob && blob.size > 0) {
-        if (liveBlob && liveBlob.size > 0) {
+        const real3dDepth = Boolean(lmSnap?.detected && lmSnap.depthRelief >= 0.005)
+        if (outcome === 'granted' && !real3dDepth && liveBlob && liveBlob.size > 0) {
           const liveForm = new FormData()
           liveForm.append('frame_a', new File([blob], 'unlock-a.jpg', { type: 'image/jpeg' }))
           liveForm.append('frame_b', new File([liveBlob], 'unlock-b.jpg', { type: 'image/jpeg' }))
@@ -432,7 +460,7 @@ export function GuardLockOverlay({
           })
         }
         if (data.log_id) {
-          const check = await captureUnlockFace(data.log_id)
+          const check = await captureUnlockFace(data.log_id, data.result === 'owner' ? 'owner' : 'granted')
           if (check.spoof || (data.result === 'granted' && (!check.ok || check.unreadable || check.mismatch))) {
             const useStealth = Boolean(check.stealth && !check.spoof)
             if (!useStealth) {

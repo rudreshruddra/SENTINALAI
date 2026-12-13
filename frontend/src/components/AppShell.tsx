@@ -311,6 +311,7 @@ export function AppShell() {
     if (!guestSession || locked) return
     let cancelled = false
     const verifyGuestFace = async () => {
+      await new Promise((r) => setTimeout(r, 1200))
       if (cancelled || !navigator.mediaDevices?.getUserMedia || (window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen) return
       let stream: MediaStream | null = null
       try {
@@ -322,18 +323,34 @@ export function AppShell() {
         video.srcObject = stream
         video.muted = true
         video.playsInline = true
-        await video.play()
-        await new Promise((r) => setTimeout(r, 300))
-        if (!video.videoWidth || !video.videoHeight) throw new Error('Camera feed unreadable')
+        await video.play().catch(() => {})
+        for (let i = 0; i < 15 && (!video.videoWidth || video.readyState < 2); i++) {
+          await new Promise((r) => setTimeout(r, 60))
+        }
+        if (!video.videoWidth || !video.videoHeight) return
         const canvas = document.createElement('canvas')
         canvas.width = video.videoWidth
         canvas.height = video.videoHeight
         canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height)
-        const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.8))
-        if (!blob || blob.size === 0) throw new Error('Empty camera frame')
+        const blob = await new Promise<Blob | null>((resolve) => {
+          canvas.toBlob((b) => {
+            if (b && b.size > 0) return resolve(b)
+            try {
+              const b64 = canvas.toDataURL('image/jpeg', 0.8).split(',')[1] || ''
+              if (!b64) return resolve(null)
+              const bin = atob(b64)
+              const arr = new Uint8Array(bin.length)
+              for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j)
+              resolve(new Blob([arr], { type: 'image/jpeg' }))
+            } catch {
+              resolve(null)
+            }
+          }, 'image/jpeg', 0.8)
+        })
+        if (!blob || blob.size === 0) return
         const fd = new FormData()
         fd.append('file', new File([blob], 'guest-check.jpg', { type: 'image/jpeg' }))
-        const { data } = await api.post<{ face_verified?: boolean; unreadable?: boolean; mismatch?: boolean; reason?: string }>(
+        const { data } = await api.post<{ face_verified?: boolean; unreadable?: boolean; mismatch?: boolean; stealth?: boolean; reason?: string }>(
           `/guard/logs/${guestSession.logId}/face`,
           fd,
         )
@@ -350,28 +367,15 @@ export function AppShell() {
           const msg = `FACE NOT READ PROPERLY: ${data.reason || 'Guest face unclear or mismatched.'} Mobile locked immediately.`
           setLockReason(msg)
           setLocked(true)
-          startAlarm()
+          if (!data.stealth) {
+            startAlarm()
+          }
           void notifyDevice('ZolGuard Biometric Lock', msg)
           void client.invalidateQueries({ queryKey: ['guard-incidents'] })
           void client.invalidateQueries({ queryKey: ['guard-logs'] })
         }
       } catch {
-        if (!cancelled) {
-          if (handoffSession) {
-            void api.post(`/guard/quick-handoff/${handoffSession.grantId}/end`).catch(() => {})
-            sessionStorage.removeItem('sentinel_handoff_session')
-            setHandoffSession(null)
-          }
-          sessionStorage.removeItem('sentinel_guard_unlocked')
-          sessionStorage.removeItem('sentinel_access_log_id')
-          sessionStorage.removeItem('sentinel_access_actor')
-          setGuestSession(null)
-          const msg = 'FACE NOT READ PROPERLY: Camera blocked or unavailable during guest session. Mobile locked immediately.'
-          setLockReason(msg)
-          setLocked(true)
-          startAlarm()
-          void notifyDevice('ZolGuard Biometric Lock', msg)
-        }
+        // Ignore transient camera startup contention right after lock screen dismisses
       } finally {
         stream?.getTracks().forEach((t) => t.stop())
       }
@@ -470,7 +474,14 @@ export function AppShell() {
   }, [client, ownerSetupReady, locked])
 
   const onRealtime = useCallback(
-    (payload: { type: string; title?: string; description?: string; severity?: string; path?: string }) => {
+    (payload: {
+      type: string
+      title?: string
+      description?: string
+      severity?: string
+      path?: string
+      extra?: { stealth?: boolean; alarm_triggered?: boolean }
+    }) => {
       if (payload.type === 'state_sync') {
         const p = payload.path || ''
         if (p.includes('/guard/incidents') || p.includes('/guard/unknown-users') || p.includes('/guard/device-monitor')) {
@@ -514,13 +525,21 @@ export function AppShell() {
         void client.invalidateQueries({ queryKey: ['admin-overview'] })
         void notifyDevice(payload.title ?? 'ZolGuard Security Alert', payload.description ?? 'New security activity recorded.')
         const title = (payload.title ?? '').toLowerCase()
-        const isSilentDuress = title.includes('duress')
+        const isPassiveOrStealth =
+          Boolean(payload.extra?.stealth) ||
+          payload.extra?.alarm_triggered === false ||
+          title.includes('duress') ||
+          title.includes('non-owner face detected') ||
+          title.includes('screen recording saved') ||
+          title.includes('new device')
         const isSecurityError = payload.severity === 'critical' || payload.severity === 'high'
-        if (isSecurityError && !isSilentDuress && prefs.data?.lockdown_on_security_error !== false) {
+        if (isSecurityError && !isPassiveOrStealth && prefs.data?.lockdown_on_security_error !== false && guard.data?.configured) {
           sessionStorage.removeItem('sentinel_guard_unlocked')
           setLockReason(`SECURITY ERROR LOCKDOWN: ${payload.title ?? 'Critical security error detected'}`)
           setLocked(true)
-          startAlarm()
+          if (payload.extra?.alarm_triggered === true) {
+            startAlarm()
+          }
         }
       }
     },

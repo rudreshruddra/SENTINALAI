@@ -44,8 +44,11 @@ import {
   requestAndroidBatteryExemption,
   requestAndroidScreenRecording,
   requestAndroidUsageAccess,
+  requestNativeRuntimePermissions,
   saveAndApplyShieldPrefs,
   syncNativeBackgroundService,
+  testNativeScreenRecordingNow,
+  triggerNativeBackgroundCaptureNow,
   type PersistentShieldPrefs,
 } from '../lib/backgroundShield'
 
@@ -143,6 +146,7 @@ type AccessLog = {
 
 export function DeviceGuard() {
   const client = useQueryClient()
+  const me = useQuery({ queryKey: ['me'], queryFn: async () => (await api.get<{ has_local_password?: boolean }>('/me')).data })
   const guard = useQuery({ queryKey: ['guard'], queryFn: async () => (await api.get<GuardConfig>('/guard')).data })
   const grants = useQuery({ queryKey: ['guard-grants'], queryFn: async () => (await api.get<AccessGrant[]>('/guard/grants')).data })
   const incidents = useQuery({ queryKey: ['guard-incidents'], queryFn: async () => (await api.get<Incident[]>('/guard/incidents')).data, refetchInterval: 15000 })
@@ -151,6 +155,7 @@ export function DeviceGuard() {
 
   const [pinPassword, setPinPassword] = useState('')
   const [ownerPin, setOwnerPin] = useState('')
+  const [pinNotice, setPinNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [duressPassword, setDuressPassword] = useState('')
   const [duressPin, setDuressPin] = useState('')
   const [disablePassword, setDisablePassword] = useState('')
@@ -184,6 +189,9 @@ export function DeviceGuard() {
   }, [])
 
   const updatePersistentShield = async (patch: Partial<PersistentShieldPrefs>) => {
+    if (bgStatus.native && (patch.alwaysOnEnabled || patch.liveAppMonitor)) {
+      await requestNativeRuntimePermissions()
+    }
     const next = await saveAndApplyShieldPrefs(patch)
     setShieldPrefs(next)
     const st = await getNativeBackgroundStatus()
@@ -262,11 +270,12 @@ export function DeviceGuard() {
 
   const setPinMutation = useMutation({
     mutationFn: async () => {
+      setPinNotice(null)
       const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Verify Biometrics to modify Master Security PIN')
       if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
       const cred = pinPassword.trim()
       return api.post('/guard/pin', {
-        password: cred,
+        password: cred || undefined,
         current_pin: /^\d{4,8}$/.test(cred) ? cred : undefined,
         pin: ownerPin,
       })
@@ -276,7 +285,9 @@ export function DeviceGuard() {
       setOwnerPin('')
       sessionStorage.removeItem('sentinel_guard_unlocked')
       sessionStorage.removeItem('zolguard_session_pin')
-      setFeedback({ kind: 'ok', text: 'Master Security PIN updated! Locking once so you can verify your new PIN across ZolGuard.' })
+      const msg = 'Master Security PIN updated! Locking once so you can verify your new PIN across ZolGuard.'
+      setPinNotice({ kind: 'ok', text: msg })
+      setFeedback({ kind: 'ok', text: msg })
       void client.invalidateQueries({ queryKey: ['guard'] })
       window.dispatchEvent(
         new CustomEvent('sentinel:lock-now', {
@@ -284,7 +295,11 @@ export function DeviceGuard() {
         }),
       )
     },
-    onError: (err) => setFeedback({ kind: 'err', text: err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save Master Security PIN.') }),
+    onError: (err) => {
+      const msg = err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save Master Security PIN.')
+      setPinNotice({ kind: 'err', text: msg })
+      setFeedback({ kind: 'err', text: msg })
+    },
   })
 
   const setDuressMutation = useMutation({
@@ -735,15 +750,22 @@ export function DeviceGuard() {
             <h2 className="font-semibold">{draft.configured ? 'Update Master Security PIN' : 'Step 1: Set Master Security PIN'}</h2>
           </div>
           <p className="mt-1.5 text-xs leading-5 text-slate-400">
-            Your 4–8 digit Master Security PIN applies everywhere across ZolGuard (Sign-In, Lock Screen, Biometric Profile, Guest Pass &amp; Settings). Verify with your {draft.configured ? 'current Master PIN or account password' : 'account password'}.
+            Your 4–8 digit Master Security PIN applies everywhere across ZolGuard (Sign-In, Lock Screen, Biometric Profile, Guest Pass &amp; Settings).{' '}
+            {draft.configured
+              ? 'Verify with your current Master PIN or account password.'
+              : me.data?.has_local_password === false
+                ? 'Signed in with Google — choose a 4–8 digit Master PIN below and tap Save Master PIN.'
+                : 'Verify with your account password.'}
           </p>
           <div className="mt-4 space-y-3">
-            <input
-              type="password"
-              placeholder={draft.configured ? 'Current Master PIN or Account Password' : 'Account password'}
-              value={pinPassword}
-              onChange={(e) => setPinPassword(e.target.value)}
-            />
+            {(draft.configured || me.data?.has_local_password !== false) && (
+              <input
+                type="password"
+                placeholder={draft.configured ? 'Current Master PIN or Account Password' : 'Account password'}
+                value={pinPassword}
+                onChange={(e) => setPinPassword(e.target.value)}
+              />
+            )}
             <input
               inputMode="numeric"
               maxLength={8}
@@ -753,12 +775,17 @@ export function DeviceGuard() {
             />
             <button
               type="button"
-              disabled={!pinPassword || ownerPin.length < 4 || setPinMutation.isPending}
+              disabled={((draft.configured || me.data?.has_local_password !== false) && !pinPassword) || ownerPin.length < 4 || setPinMutation.isPending}
               onClick={() => setPinMutation.mutate()}
               className="rounded-md bg-cyan px-4 py-2 text-sm font-semibold text-ink disabled:opacity-50"
             >
               {setPinMutation.isPending ? 'Saving...' : draft.configured ? 'Update Master PIN' : 'Save Master PIN'}
             </button>
+            {pinNotice && (
+              <p className={`rounded-md border px-3 py-2 text-xs ${pinNotice.kind === 'ok' ? 'border-lime/40 bg-lime/10 text-lime' : 'border-coral/40 bg-coral/10 text-coral'}`}>
+                {pinNotice.text}
+              </p>
+            )}
 
             <div className="mt-4 border-t border-white/10 pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1236,6 +1263,66 @@ export function DeviceGuard() {
                 >
                   Tap to Activate Screen Recording Permission (Required once per phone restart)
                 </button>
+              )}
+              {bgStatus.native && (
+                <div className="grid gap-2 sm:grid-cols-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const perms = await requestNativeRuntimePermissions()
+                      setFeedback({
+                        kind: perms.camera && perms.location ? 'ok' : 'err',
+                        text: perms.camera
+                          ? 'Native Camera, Location & Notification permissions granted for 24/7 guard.'
+                          : 'Grant Camera & Location in Android system prompt so background captures work.',
+                      })
+                      await syncNativeBackgroundService()
+                    }}
+                    className="rounded-md border border-white/20 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:bg-white/10"
+                  >
+                    Grant Camera &amp; GPS
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await requestNativeRuntimePermissions()
+                      await syncNativeBackgroundService()
+                      const res = await triggerNativeBackgroundCaptureNow()
+                      setFeedback({
+                        kind: res.started ? 'ok' : 'err',
+                        text: res.started
+                          ? 'Background photo check triggered — non-owner frames save automatically to Folders & Evidence.'
+                          : res.reason || 'Enable 24/7 protection & grant Camera permission first.',
+                      })
+                      window.setTimeout(() => {
+                        void client.invalidateQueries({ queryKey: ['unknown-users'] })
+                        void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+                      }, 3500)
+                    }}
+                    className="rounded-md border border-cyan/40 bg-cyan/10 px-2.5 py-1.5 text-[11px] font-semibold text-cyan hover:bg-cyan/20"
+                  >
+                    Run Live Photo Check
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await testNativeScreenRecordingNow()
+                      setFeedback({
+                        kind: res.started ? 'ok' : 'err',
+                        text: res.started
+                          ? 'Recording 5s screen clip now — check Evidence & Folders in ~8 seconds!'
+                          : res.reason || 'Activate Screen Recording permission above first.',
+                      })
+                      window.setTimeout(() => {
+                        void client.invalidateQueries({ queryKey: ['unknown-users'] })
+                        void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+                      }, 8500)
+                    }}
+                    className="rounded-md border border-amber-400/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
+                  >
+                    Test Screen Record (5s)
+                  </button>
+                </div>
               )}
               {bgStatus.native && !bgStatus.hasUsageAccess && (
                 <button

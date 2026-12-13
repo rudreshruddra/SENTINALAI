@@ -24,11 +24,14 @@ import androidx.biometric.BiometricPrompt;
 import androidx.core.content.ContextCompat;
 import androidx.fragment.app.FragmentActivity;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import javax.crypto.Cipher;
@@ -36,7 +39,23 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-@CapacitorPlugin(name = "SentinelBackground")
+@CapacitorPlugin(
+        name = "SentinelBackground",
+        permissions = {
+                @Permission(
+                        strings = {
+                                Manifest.permission.CAMERA,
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION
+                        },
+                        alias = "guardMedia"
+                ),
+                @Permission(
+                        strings = { Manifest.permission.POST_NOTIFICATIONS },
+                        alias = "notifications"
+                )
+        }
+)
 public class SentinelBackgroundPlugin extends Plugin {
 
     @PluginMethod
@@ -169,6 +188,83 @@ public class SentinelBackgroundPlugin extends Plugin {
         prefs.edit().putBoolean(SentinelGuardService.KEY_SCREEN_RECORD_ENABLED, false).apply();
         SentinelGuardService.stopProjectionToken();
         call.resolve(new JSObject().put("ok", true).put("screenRecordEnabled", false));
+    }
+
+    @PluginMethod
+    public void requestRuntimePermissions(PluginCall call) {
+        if (getPermissionState("guardMedia") != PermissionState.GRANTED) {
+            requestPermissionForAlias("guardMedia", call, "guardPermissionsCallback");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && getPermissionState("notifications") != PermissionState.GRANTED) {
+            requestPermissionForAlias("notifications", call, "guardPermissionsCallback");
+            return;
+        }
+        resolvePermissionStatus(call);
+    }
+
+    @PermissionCallback
+    private void guardPermissionsCallback(PluginCall call) {
+        if (call == null) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && getPermissionState("notifications") != PermissionState.GRANTED
+                && getPermissionState("guardMedia") == PermissionState.GRANTED) {
+            requestPermissionForAlias("notifications", call, "guardPermissionsCallback");
+            return;
+        }
+        resolvePermissionStatus(call);
+    }
+
+    private void resolvePermissionStatus(PluginCall call) {
+        Context ctx = getContext();
+        boolean cam = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        boolean loc = SentinelGuardService.hasLocationPermission(ctx);
+        boolean notif = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        call.resolve(new JSObject().put("camera", cam).put("location", loc).put("notifications", notif));
+    }
+
+    @PluginMethod
+    public void triggerBackgroundCaptureNow(PluginCall call) {
+        Context ctx = getContext();
+        boolean cam = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        if (!cam) {
+            call.resolve(new JSObject().put("started", false).put("reason", "Grant Android Camera permission first."));
+            return;
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE);
+        prefs.edit().putBoolean(SentinelGuardService.KEY_ENABLED, true).apply();
+        try {
+            Intent svc = new Intent(ctx, SentinelGuardService.class);
+            svc.setAction(SentinelGuardService.ACTION_TRIGGER_FACE_CHECK);
+            ContextCompat.startForegroundService(ctx, svc);
+            call.resolve(new JSObject().put("started", true));
+        } catch (Exception ex) {
+            call.resolve(new JSObject().put("started", false).put("reason", ex.getMessage()));
+        }
+    }
+
+    @PluginMethod
+    public void testScreenRecordingNow(PluginCall call) {
+        Context ctx = getContext();
+        if (SentinelGuardService.activeProjection == null && SentinelGuardService.projectionResultData == null) {
+            call.resolve(new JSObject().put("started", false).put("reason", "Tap Activate Screen Recording Permission above first."));
+            return;
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE);
+        prefs.edit()
+                .putBoolean(SentinelGuardService.KEY_ENABLED, true)
+                .putBoolean(SentinelGuardService.KEY_SCREEN_RECORD_ENABLED, true)
+                .apply();
+        try {
+            Intent svc = new Intent(ctx, SentinelGuardService.class);
+            svc.setAction(SentinelGuardService.ACTION_TEST_SCREEN_RECORD);
+            ContextCompat.startForegroundService(ctx, svc);
+            call.resolve(new JSObject().put("started", true));
+        } catch (Exception ex) {
+            call.resolve(new JSObject().put("started", false).put("reason", ex.getMessage()));
+        }
     }
 
     @PluginMethod

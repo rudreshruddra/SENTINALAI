@@ -91,7 +91,8 @@ def find_user(db: Session, email: str) -> User | None:
 def user_payload(user: User) -> dict:
     return {"id": user.id, "email": user.email, "full_name": user.full_name, "is_admin": bool(user.is_admin),
             "email_verified": bool(user.email_verified), "phone_verified": bool(user.phone_verified),
-            "verified_phone": user.verified_phone or ""}
+            "verified_phone": user.verified_phone or "",
+            "has_local_password": bool(getattr(user, "has_local_password", True))}
 
 def normalise_phone(raw: str) -> str:
     cleaned = re.sub(r"[\s\-().]", "", (raw or "").strip())
@@ -332,6 +333,7 @@ def reset_password(body: ResetIn, background: BackgroundTasks, db: Session = Dep
     enforce_password_policy(body.new_password)
     consume_code(db, user, "reset", body.code)
     user.password_hash = hash_password(body.new_password)
+    user.has_local_password = True
     user.token_version = (user.token_version or 0) + 1  # sign out every existing session
     user.failed_logins = 0; user.locked_until = None; user.email_verified = True; user.last_login_at = now()
     db.commit(); db.refresh(user)
@@ -346,6 +348,7 @@ def change_password(body: ChangePasswordIn, background: BackgroundTasks, user: U
         raise HTTPException(400, "Your current password is incorrect.")
     enforce_password_policy(body.new_password)
     user.password_hash = hash_password(body.new_password)
+    user.has_local_password = True
     user.token_version = (user.token_version or 0) + 1
     db.commit(); db.refresh(user)
     html_body, text_body = alert_email("Your password was changed", [f"Hi {user.full_name}, your SentinelAI password was changed and other sessions were signed out."],
@@ -565,6 +568,7 @@ def sign_in_with_google(body: GoogleSignInIn, background: BackgroundTasks, db: S
             password_hash=hash_password(random_pw),
             is_admin=is_admin,
             email_verified=True,
+            has_local_password=False,
             is_active=True,
             failed_logins=0,
             token_version=0,

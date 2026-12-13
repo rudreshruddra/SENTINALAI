@@ -42,7 +42,9 @@ def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
     phone_val = user.verified_phone or profile.phone or ""
     return {"id": user.id, "email": user.email, "full_name": user.full_name, "is_admin": bool(user.is_admin),
             "email_verified": bool(user.email_verified), "phone_verified": bool(user.phone_verified),
-            "verified_phone": user.verified_phone or "", "created_at": user.created_at,
+            "verified_phone": user.verified_phone or "",
+            "has_local_password": bool(getattr(user, "has_local_password", True)),
+            "created_at": user.created_at,
             "last_login_at": user.last_login_at, "phone": phone_val, "location_label": profile.location_label,
             "avatar_path": profile.avatar_path, "emergency_mode": profile.emergency_mode}
 @router.put("/me")

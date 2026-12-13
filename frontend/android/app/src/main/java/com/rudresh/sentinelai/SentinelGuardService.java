@@ -61,6 +61,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 
 /**
@@ -81,6 +82,9 @@ public class SentinelGuardService extends Service {
     public static final String KEY_MONITOR_CAMERA = "monitor_camera";
     public static final String KEY_API_BASE = "api_base";
     public static final String KEY_TOKEN = "auth_token";
+
+    public static final String ACTION_TRIGGER_FACE_CHECK = "com.rudresh.sentinelai.ACTION_TRIGGER_FACE_CHECK";
+    public static final String ACTION_TEST_SCREEN_RECORD = "com.rudresh.sentinelai.ACTION_TEST_SCREEN_RECORD";
 
     private static final String CHANNEL_ID = "sentinel_always_on_channel";
     private static final int NOTIFICATION_ID = 4041;
@@ -163,34 +167,36 @@ public class SentinelGuardService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        try {
-            Notification notif = buildNotification();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                int fgsTypes = 0;
-                if (hasLoc) fgsTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
-                if (hasCam && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    fgsTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
-                }
-                if (projectionResultData != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    fgsTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
-                }
-                startForeground(NOTIFICATION_ID, notif, fgsTypes);
-            } else {
-                startForeground(NOTIFICATION_ID, notif);
+        Notification notif = buildNotification();
+        boolean fgsStarted = false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            int fullTypes = 0;
+            if (hasLoc) fullTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+            if (hasCam && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fullTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
             }
-        } catch (RuntimeException e) {
-            // Fallback to location-only FGS if Android restricts camera/projection FGS type
-            if (hasLoc && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (projectionResultData != null) {
+                fullTypes |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            }
+            int noCamTypes = (hasLoc ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0)
+                    | (projectionResultData != null ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION : 0);
+            int locOnly = hasLoc ? ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION : 0;
+            for (int candidate : new int[]{fullTypes, noCamTypes, locOnly}) {
+                if (candidate == 0) continue;
                 try {
-                    startForeground(NOTIFICATION_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
-                } catch (RuntimeException e2) {
-                    stopSelf();
-                    return START_NOT_STICKY;
+                    startForeground(NOTIFICATION_ID, notif, candidate);
+                    fgsStarted = true;
+                    break;
+                } catch (RuntimeException ignored) {
                 }
-            } else {
-                stopSelf();
-                return START_NOT_STICKY;
             }
+        } else {
+            startForeground(NOTIFICATION_ID, notif);
+            fgsStarted = true;
+        }
+        if (!fgsStarted) {
+            stopSelf();
+            return START_NOT_STICKY;
         }
 
         initMediaProjectionIfAvailable();
@@ -201,6 +207,18 @@ public class SentinelGuardService extends Service {
             handler.removeCallbacks(appMonitorTask);
             handler.post(gpsHeartbeatTask);
             handler.postDelayed(appMonitorTask, 4000L);
+        }
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_TRIGGER_FACE_CHECK.equals(action)) {
+            executor.execute(() -> {
+                lastFaceCaptureMs = 0L;
+                tryBackgroundFaceCapture("Manual Check (" + currentAppLabel + ")", currentAppPkg);
+            });
+        } else if (ACTION_TEST_SCREEN_RECORD.equals(action)) {
+            executor.execute(() -> {
+                lastScreenRecordMs = 0L;
+                tryRecordNonOwnerScreenClip(0, "Live Test Capture", getPackageName(), 4500L);
+            });
         }
         return START_STICKY;
     }
@@ -542,15 +560,37 @@ public class SentinelGuardService extends Service {
             if (chosenId == null) return;
             final int finalSensorOrient = sensorOrient;
 
-            final SurfaceTexture dummyTex = new SurfaceTexture(0);
-            dummyTex.setDefaultBufferSize(640, 480);
-            final Surface previewSurface = new Surface(dummyTex);
+            final ImageReader warmupReader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2);
+            warmupReader.setOnImageAvailableListener(wr -> {
+                Image im = null;
+                try {
+                    im = wr.acquireLatestImage();
+                } catch (Exception ignored) {
+                } finally {
+                    if (im != null) im.close();
+                }
+            }, cameraHandler);
             final ImageReader reader = ImageReader.newInstance(960, 720, ImageFormat.JPEG, 2);
+            final AtomicBoolean captureDone = new AtomicBoolean(false);
+            final CameraDevice[] openedCam = new CameraDevice[1];
+            final Runnable cleanupAll = () -> {
+                if (captureDone.getAndSet(true)) {
+                    try { if (openedCam[0] != null) openedCam[0].close(); } catch (Exception ignored) {}
+                    try { warmupReader.close(); } catch (Exception ignored) {}
+                    try { reader.close(); } catch (Exception ignored) {}
+                    return;
+                }
+                try { if (openedCam[0] != null) openedCam[0].close(); } catch (Exception ignored) {}
+                try { warmupReader.close(); } catch (Exception ignored) {}
+                try { reader.close(); } catch (Exception ignored) {}
+            };
+
             reader.setOnImageAvailableListener(imgReader -> {
                 Image img = null;
                 try {
                     img = imgReader.acquireLatestImage();
-                    if (img != null) {
+                    if (img != null && !captureDone.get()) {
+                        captureDone.set(true);
                         ByteBuffer buf = img.getPlanes()[0].getBuffer();
                         byte[] raw = new byte[buf.remaining()];
                         buf.get(raw);
@@ -560,16 +600,21 @@ public class SentinelGuardService extends Service {
                 } catch (Exception ignored) {
                 } finally {
                     if (img != null) img.close();
-                    imgReader.close();
+                    cameraHandler.post(() -> {
+                        try { if (openedCam[0] != null) openedCam[0].close(); } catch (Exception ignored) {}
+                        try { warmupReader.close(); } catch (Exception ignored) {}
+                        try { reader.close(); } catch (Exception ignored) {}
+                    });
                 }
             }, cameraHandler);
 
             manager.openCamera(chosenId, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(@NonNull CameraDevice camera) {
+                    openedCam[0] = camera;
                     try {
                         CaptureRequest.Builder previewReq = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                        previewReq.addTarget(previewSurface);
+                        previewReq.addTarget(warmupReader.getSurface());
                         previewReq.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
                         previewReq.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
                         previewReq.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
@@ -580,61 +625,47 @@ public class SentinelGuardService extends Service {
                         stillReq.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
                         stillReq.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
 
-                        camera.createCaptureSession(Arrays.asList(previewSurface, reader.getSurface()), new CameraCaptureSession.StateCallback() {
+                        camera.createCaptureSession(Arrays.asList(warmupReader.getSurface(), reader.getSurface()), new CameraCaptureSession.StateCallback() {
                             @Override
                             public void onConfigured(@NonNull CameraCaptureSession session) {
                                 try {
-                                    // Warm up camera Auto-Exposure & Auto-Focus for 550ms before snapping sharp frame
+                                    // Warm up Auto-Exposure using YUV consumer (prevents SurfaceTexture stall on OPPO/ColorOS)
                                     session.setRepeatingRequest(previewReq.build(), null, cameraHandler);
                                     cameraHandler.postDelayed(() -> {
+                                        if (captureDone.get()) return;
                                         try {
                                             session.stopRepeating();
                                             session.capture(stillReq.build(), new CameraCaptureSession.CaptureCallback() {}, cameraHandler);
                                         } catch (Exception ignored) {
                                         }
-                                        cameraHandler.postDelayed(() -> {
-                                            camera.close();
-                                            previewSurface.release();
-                                            dummyTex.release();
-                                        }, 1000L);
-                                    }, 550L);
+                                        // Safety cleanup only after generous window so JPEG callback finishes cleanly
+                                        cameraHandler.postDelayed(cleanupAll, 2400L);
+                                    }, 650L);
                                 } catch (Exception e) {
-                                    camera.close();
-                                    previewSurface.release();
-                                    dummyTex.release();
+                                    cleanupAll.run();
                                 }
                             }
 
                             @Override
                             public void onConfigureFailed(@NonNull CameraCaptureSession session) {
-                                camera.close();
-                                previewSurface.release();
-                                dummyTex.release();
-                                reader.close();
+                                cleanupAll.run();
                             }
                         }, cameraHandler);
                     } catch (Exception e) {
-                        camera.close();
-                        previewSurface.release();
-                        dummyTex.release();
-                        reader.close();
+                        cleanupAll.run();
                     }
                 }
 
                 @Override
                 public void onDisconnected(@NonNull CameraDevice camera) {
-                    camera.close();
-                    previewSurface.release();
-                    dummyTex.release();
-                    reader.close();
+                    openedCam[0] = camera;
+                    cleanupAll.run();
                 }
 
                 @Override
                 public void onError(@NonNull CameraDevice camera, int error) {
-                    camera.close();
-                    previewSurface.release();
-                    dummyTex.release();
-                    reader.close();
+                    openedCam[0] = camera;
+                    cleanupAll.run();
                 }
             }, cameraHandler);
         } catch (Exception ignored) {
@@ -697,14 +728,14 @@ public class SentinelGuardService extends Service {
                 int unknownPersonId = res.optInt("unknown_person_id", 0);
                 // Strictly record screen ONLY when a non-owner / non-accessed user is detected
                 if (isNonOwner && unknownPersonId > 0) {
-                    tryRecordNonOwnerScreenClip(unknownPersonId, appName, pkgName);
+                    tryRecordNonOwnerScreenClip(unknownPersonId, appName, pkgName, 9000L);
                 }
             }
         } catch (Exception ignored) {
         }
     }
 
-    private void tryRecordNonOwnerScreenClip(int unknownPersonId, String appName, String pkgName) {
+    private void tryRecordNonOwnerScreenClip(int unknownPersonId, String appName, String pkgName, long durationMs) {
         long nowMs = System.currentTimeMillis();
         if (isScreenRecording || (nowMs - lastScreenRecordMs < MIN_SCREEN_RECORD_GAP_MS)) return;
         initMediaProjectionIfAvailable();
@@ -716,8 +747,11 @@ public class SentinelGuardService extends Service {
         MediaRecorder recorder = null;
         VirtualDisplay vDisplay = null;
         try {
-            int width = 540;
-            int height = 960;
+            int rawW = getResources().getDisplayMetrics().widthPixels;
+            int rawH = getResources().getDisplayMetrics().heightPixels;
+            float scale = Math.min(1.0f, 720.0f / Math.max(1, Math.min(rawW, rawH)));
+            int width = Math.max(320, (Math.round(rawW * scale) / 16) * 16);
+            int height = Math.max(480, (Math.round(rawH * scale) / 16) * 16);
             int dpi = getResources().getDisplayMetrics().densityDpi;
             recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? new MediaRecorder(this) : new MediaRecorder();
             recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
@@ -740,7 +774,7 @@ public class SentinelGuardService extends Service {
                     null
             );
             recorder.start();
-            Thread.sleep(9000L);
+            Thread.sleep(Math.max(3000L, Math.min(durationMs, 15000L)));
             recorder.stop();
         } catch (Exception ignored) {
         } finally {

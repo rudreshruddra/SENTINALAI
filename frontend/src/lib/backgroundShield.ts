@@ -42,6 +42,9 @@ type SentinelBackgroundNative = {
   shareAppLink(opts: { title: string; text: string; url: string }): Promise<{ shared: boolean }>
   requestBatteryExemption(): Promise<{ ok: boolean }>
   requestUsageAccess(): Promise<{ ok: boolean }>
+  requestRuntimePermissions(): Promise<{ camera: boolean; location: boolean; notifications: boolean }>
+  triggerBackgroundCaptureNow(): Promise<{ started: boolean; reason?: string }>
+  testScreenRecordingNow(): Promise<{ started: boolean; reason?: string }>
 }
 
 const NativeBg = registerPlugin<SentinelBackgroundNative>('SentinelBackground')
@@ -264,6 +267,33 @@ export async function disableAndroidScreenRecording(): Promise<void> {
     }
   }
   await saveAndApplyShieldPrefs({ screenRecordEnabled: false })
+}
+
+export async function requestNativeRuntimePermissions(): Promise<{ camera: boolean; location: boolean; notifications: boolean }> {
+  if (!isAndroidNativeApp()) return { camera: true, location: true, notifications: true }
+  try {
+    return await NativeBg.requestRuntimePermissions()
+  } catch {
+    return { camera: false, location: false, notifications: false }
+  }
+}
+
+export async function triggerNativeBackgroundCaptureNow(): Promise<{ started: boolean; reason?: string }> {
+  if (!isAndroidNativeApp()) return { started: false, reason: 'Available on Android app' }
+  try {
+    return await NativeBg.triggerBackgroundCaptureNow()
+  } catch {
+    return { started: false, reason: 'Background capture service unavailable' }
+  }
+}
+
+export async function testNativeScreenRecordingNow(): Promise<{ started: boolean; reason?: string }> {
+  if (!isAndroidNativeApp()) return { started: false, reason: 'Available on Android app' }
+  try {
+    return await NativeBg.testScreenRecordingNow()
+  } catch {
+    return { started: false, reason: 'Screen recording permission required' }
+  }
 }
 
 export async function shareNativeAppLink(title: string, text: string, url: string): Promise<'native' | 'web' | 'clipboard'> {
