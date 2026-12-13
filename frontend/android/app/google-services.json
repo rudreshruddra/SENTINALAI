@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "794265722257",
+    "project_id": "sentinal-ai-r2005",
+    "storage_bucket": "sentinal-ai-r2005.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:794265722257:android:3bbf3e57f55b60208b0e30",
+        "android_client_info": {
+          "package_name": "com.rudresh.sentinelai"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "794265722257-i43sfhg3k5iqgrg04il220f1gctuijko.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBVqRZUCEzbujoRhJVG6CEbghzLwtTe9Vk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "794265722257-i43sfhg3k5iqgrg04il220f1gctuijko.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

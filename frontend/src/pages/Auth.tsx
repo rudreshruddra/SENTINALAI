@@ -58,6 +58,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
   const [bioBusy, setBioBusy] = useState(false)
   const [tryResendLeft, setTryResendLeft] = useState(0)
   const smsConfirmRef = useRef<FirebaseConfirmation | null>(null)
+  const passwordInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     if (tryResendLeft <= 0) return
@@ -80,7 +81,12 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
     if (!getToken()) {
       void stopNativeBackgroundService()
     }
-    void getLocalBiometricState().then((st) => setBioReady(st.hasLocalCredential))
+    void getLocalBiometricState().then((st) => {
+      setBioReady(st.hasLocalCredential)
+      if (st.invalidated && initialMode === 'login') {
+        setErrorMsg('Device fingerprints changed in Android Settings. Fingerprint sign-in was cleared — log in with Password, Google, or OTP to re-link.')
+      }
+    })
   }, [initialMode])
 
   const config = useQuery({
@@ -214,8 +220,18 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
     setBioBusy(true)
     try {
       const res = await authenticateWithDeviceBiometric('Sign in to ZolGuard', 'Touch your fingerprint sensor to verify identity')
+      if (res.fallback) {
+        setInfo('Enter your account password below or choose "Try another way" for OTP / Google.')
+        window.setTimeout(() => passwordInputRef.current?.focus(), 60)
+        return
+      }
+      if (res.invalidated) {
+        setBioReady(false)
+        return setErrorMsg(res.error || 'Device fingerprints changed. Sign in with Password, Google, or OTP to re-link.')
+      }
       if (!res.ok || !res.biometricToken) {
-        return setErrorMsg(res.error || 'Fingerprint verification failed.')
+        if (!res.cancelled) setErrorMsg(res.error || 'Fingerprint verification failed.')
+        return
       }
       const { data } = await api.post<{ access_token: string; user: SessionUser }>('/auth/biometric/login', {
         device_id: res.deviceId,
@@ -487,6 +503,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
             <Field label="Password">
               <div className="relative">
                 <input
+                  ref={passwordInputRef}
                   type={showPw ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -525,6 +542,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
             <Field label="New password">
               <div className="relative">
                 <input
+                  ref={passwordInputRef}
                   type={showPw ? 'text' : 'password'}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}

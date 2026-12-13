@@ -294,10 +294,41 @@ public class SentinelBackgroundPlugin extends Plugin {
         int auth = BiometricManager.from(ctx).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG);
         boolean available = (auth == BiometricManager.BIOMETRIC_SUCCESS);
         SharedPreferences prefs = ctx.getSharedPreferences(SentinelGuardService.PREFS, Context.MODE_PRIVATE);
-        boolean enrolledSecret = !prefs.getString(KEY_BIO_CIPHER, "").isEmpty();
+        String cipherB64 = prefs.getString(KEY_BIO_CIPHER, "");
+        String ivB64 = prefs.getString(KEY_BIO_IV, "");
+        boolean hasStoredBlob = !cipherB64.isEmpty() && !ivB64.isEmpty();
+        boolean keystoreValid = false;
+        boolean invalidated = false;
+
+        if (available && hasStoredBlob) {
+            try {
+                KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+                ks.load(null);
+                if (ks.containsAlias(BIO_KEY_ALIAS)) {
+                    SecretKey key = (SecretKey) ks.getKey(BIO_KEY_ALIAS, null);
+                    if (key != null) {
+                        byte[] iv = Base64.decode(ivB64, Base64.NO_WRAP);
+                        Cipher testCipher = Cipher.getInstance("AES/GCM/NoPadding");
+                        testCipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, iv));
+                        keystoreValid = true;
+                    }
+                }
+            } catch (KeyPermanentlyInvalidatedException kpie) {
+                invalidated = true;
+                wipeLocalBiometricSecret(ctx);
+            } catch (Exception ex) {
+                // Corrupt IV, missing KeyStore entry, or mismatched key -> clean up stale secret
+                wipeLocalBiometricSecret(ctx);
+            }
+        } else if (hasStoredBlob && !available) {
+            // Leave secret untouched when biometric sensor is temporarily busy, but mark unusable right now
+            keystoreValid = false;
+        }
+
         JSObject ret = new JSObject();
         ret.put("available", available);
-        ret.put("enrolledSecret", enrolledSecret);
+        ret.put("enrolledSecret", keystoreValid);
+        ret.put("invalidated", invalidated);
         ret.put("code", auth);
         call.resolve(ret);
     }
@@ -411,7 +442,14 @@ public class SentinelBackgroundPlugin extends Plugin {
 
                             @Override
                             public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
-                                call.resolve(new JSObject().put("verified", false).put("error", errString.toString()));
+                                boolean fallback = (errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON);
+                                boolean cancelled = (errorCode == BiometricPrompt.ERROR_USER_CANCELED || errorCode == BiometricPrompt.ERROR_CANCELED);
+                                JSObject res = new JSObject()
+                                        .put("verified", false)
+                                        .put("fallback", fallback)
+                                        .put("cancelled", cancelled)
+                                        .put("error", fallback ? "Use PIN / Password selected." : errString.toString());
+                                call.resolve(res);
                             }
                         }
                 );

@@ -112,8 +112,17 @@ export function GuardLockOverlay({
     setBusy(true)
     try {
       const bio = await authenticateWithDeviceBiometric('Unlock ZolGuard Security', 'Touch your fingerprint sensor to verify Primary Holder identity')
+      if (bio.fallback) {
+        setError('')
+        return
+      }
+      if (bio.invalidated) {
+        setBioAvailable(false)
+        setError(bio.error || 'Device fingerprints changed — unlock with your Master Security PIN below.')
+        return
+      }
       if (!bio.ok || !bio.biometricToken) {
-        setError(bio.error || 'Fingerprint cancelled.')
+        if (!bio.cancelled) setError(bio.error || 'Fingerprint cancelled.')
         return
       }
       const { data } = await api.post<{ result: 'owner'; actor: string; log_id?: number }>('/guard/unlock-biometric', {

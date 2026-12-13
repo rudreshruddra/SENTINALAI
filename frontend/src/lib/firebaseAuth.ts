@@ -1,3 +1,8 @@
+import { Capacitor, registerPlugin } from '@capacitor/core'
+import type { FirebaseAuthenticationPlugin } from '@capacitor-firebase/authentication'
+
+const FirebaseAuthentication = registerPlugin<FirebaseAuthenticationPlugin>('FirebaseAuthentication')
+
 export type FirebaseWebConfig = {
   apiKey: string
   authDomain: string
@@ -76,6 +81,9 @@ export async function sendFirebasePhoneSms(
   e164Phone: string,
   recaptchaContainerId: string,
 ): Promise<FirebaseConfirmation> {
+  if (Capacitor.isNativePlatform()) {
+    return await sendNativeAndroidPhoneSms(e164Phone)
+  }
   const fb = await loadFirebaseCompat()
   if (!fb || !fb.auth.RecaptchaVerifier) {
     throw new Error('SMS verification service is currently unavailable. Use Email OTP instead.')
@@ -95,6 +103,88 @@ export async function sendFirebasePhoneSms(
   const verifier = new fb.auth.RecaptchaVerifier(host ? freshId : recaptchaContainerId, { size: 'invisible' })
   activeRecaptcha = verifier as { clear?: () => void }
   return await fb.auth().signInWithPhoneNumber(e164Phone, verifier)
+}
+
+async function sendNativeAndroidPhoneSms(e164Phone: string): Promise<FirebaseConfirmation> {
+  let verificationId = ''
+  let autoCompleted = false
+
+  const cleanup = async (handles: Array<{ remove: () => Promise<void> }>) => {
+    await Promise.all(handles.map((h) => h.remove().catch(() => {})))
+  }
+
+  return await new Promise<FirebaseConfirmation>((resolve, reject) => {
+    let settled = false
+    const handles: Array<{ remove: () => Promise<void> }> = []
+    const timer = window.setTimeout(() => {
+      if (settled) return
+      settled = true
+      void cleanup(handles)
+      reject(new Error('SMS request timed out. Check mobile network or try Email OTP below.'))
+    }, 35000)
+
+    const buildConfirmation = (): FirebaseConfirmation => ({
+      confirm: async (code: string) => {
+        if (!autoCompleted) {
+          await FirebaseAuthentication.confirmVerificationCode({
+            verificationId,
+            verificationCode: code.trim(),
+          })
+        }
+        const { token } = await FirebaseAuthentication.getIdToken({ forceRefresh: true })
+        if (!token) {
+          throw new Error('Could not obtain verified phone token.')
+        }
+        return { user: { getIdToken: async () => token } }
+      },
+    })
+
+    const init = async () => {
+      try {
+        const sentHandle = await FirebaseAuthentication.addListener('phoneCodeSent', (ev) => {
+          verificationId = ev.verificationId || ''
+          if (!settled && verificationId) {
+            settled = true
+            clearTimeout(timer)
+            void cleanup(handles)
+            resolve(buildConfirmation())
+          }
+        })
+        const doneHandle = await FirebaseAuthentication.addListener('phoneVerificationCompleted', (ev) => {
+          autoCompleted = true
+          if (ev?.verificationCode && !verificationId) {
+            verificationId = ev.verificationCode
+          }
+          if (!settled) {
+            settled = true
+            clearTimeout(timer)
+            void cleanup(handles)
+            resolve(buildConfirmation())
+          }
+        })
+        const failHandle = await FirebaseAuthentication.addListener('phoneVerificationFailed', (ev) => {
+          if (!settled) {
+            settled = true
+            clearTimeout(timer)
+            void cleanup(handles)
+            reject(new Error(ev?.message || 'Native Android SMS verification failed.'))
+          }
+        })
+        handles.push(sentHandle, doneHandle, failHandle)
+
+        await FirebaseAuthentication.signInWithPhoneNumber({ phoneNumber: e164Phone })
+      } catch (err) {
+        if (!settled) {
+          settled = true
+          clearTimeout(timer)
+          void cleanup(handles)
+          reject(err instanceof Error ? err : new Error(String(err || 'Could not start Android SMS verification.')))
+        }
+      }
+    }
+
+    void init()
+  })
 }
 
 export function cleanSmsError(err: unknown, fallback = 'Could not send SMS OTP. Try Email OTP below.'): string {

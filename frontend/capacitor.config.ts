@@ -10,6 +10,11 @@ const config: CapacitorConfig = {
     ? { url: serverUrl, cleartext: serverUrl.startsWith('http://') }
     : { androidScheme: 'https', cleartext: true },
   android: { allowMixedContent: true },
+  plugins: {
+    FirebaseAuthentication: {
+      providers: ['phone'],
+    },
+  },
 }
 
 export default config

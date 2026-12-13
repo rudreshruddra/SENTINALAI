@@ -15,6 +15,7 @@
     "usb:watch": "powershell -ExecutionPolicy Bypass -File ../scripts/usb-live-sync.ps1 -Watch"
   },
   "dependencies": {
+    "@capacitor-firebase/authentication": "^8.7.0",
     "@capacitor/android": "^8.5.0",
     "@capacitor/core": "^8.5.0",
     "@capacitor/local-notifications": "^8.3.1",
@@ -33,7 +34,7 @@
     "react-router-dom": "^7.1.1",
     "recharts": "^2.15.0",
     "three": "^0.171.0",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.5.0",

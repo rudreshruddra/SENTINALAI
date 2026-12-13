@@ -3,12 +3,14 @@ import { api } from './api'
 import { isAndroidNativeApp } from './backgroundShield'
 
 type BiometricPlugin = {
-  checkBiometricSupport(): Promise<{ available: boolean; enrolledSecret: boolean; code: number }>
+  checkBiometricSupport(): Promise<{ available: boolean; enrolledSecret: boolean; invalidated?: boolean; code: number }>
   enrollBiometricSecret(opts: { biometricToken: string; title?: string; subtitle?: string }): Promise<{ enrolled: boolean; error?: string }>
   authenticateBiometric(opts?: { title?: string; subtitle?: string }): Promise<{
     verified: boolean
     biometricToken?: string
     invalidated?: boolean
+    fallback?: boolean
+    cancelled?: boolean
     error?: string
   }>
   clearBiometricSecret(): Promise<{ ok: boolean }>
@@ -42,6 +44,7 @@ export function getDeviceLabel(): string {
 export async function getLocalBiometricState(): Promise<{
   supported: boolean
   hasLocalCredential: boolean
+  invalidated?: boolean
   mode: 'android_keystore' | 'passkey' | 'none'
 }> {
   if (isAndroidNativeApp()) {
@@ -50,6 +53,7 @@ export async function getLocalBiometricState(): Promise<{
       return {
         supported: res.available,
         hasLocalCredential: res.available && res.enrolledSecret,
+        invalidated: Boolean(res.invalidated),
         mode: res.available ? 'android_keystore' : 'none',
       }
     } catch {
@@ -131,7 +135,15 @@ export async function enrollDeviceBiometric(): Promise<{ ok: boolean; error?: st
 export async function authenticateWithDeviceBiometric(
   title = 'ZolGuard Biometric Verification',
   subtitle = 'Touch your fingerprint sensor to verify Primary Holder identity',
-): Promise<{ ok: boolean; deviceId: string; biometricToken?: string; error?: string }> {
+): Promise<{
+  ok: boolean
+  deviceId: string
+  biometricToken?: string
+  fallback?: boolean
+  cancelled?: boolean
+  invalidated?: boolean
+  error?: string
+}> {
   const deviceId = getOrCreateDeviceId()
   if (isAndroidNativeApp()) {
     try {
@@ -139,7 +151,14 @@ export async function authenticateWithDeviceBiometric(
       if (res.verified && res.biometricToken) {
         return { ok: true, deviceId, biometricToken: res.biometricToken }
       }
-      return { ok: false, deviceId, error: res.error || 'Fingerprint verification cancelled.' }
+      return {
+        ok: false,
+        deviceId,
+        fallback: Boolean(res.fallback),
+        cancelled: Boolean(res.cancelled),
+        invalidated: Boolean(res.invalidated),
+        error: res.error || 'Fingerprint verification cancelled.',
+      }
     } catch (err) {
       return { ok: false, deviceId, error: err instanceof Error ? err.message : 'Biometric sensor error.' }
     }
