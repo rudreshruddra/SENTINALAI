@@ -1,9 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, CheckCircle2, KeyRound, Mail, MessageSquare, Phone, ShieldCheck } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { AlertCircle, CheckCircle2, KeyRound, Mail, MessageSquare, Phone, RefreshCw, ShieldCheck } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
 import { api, apiError } from '../lib/api'
 import { COUNTRIES, formatPhoneWithCountry } from '../lib/countries'
-import { type FirebaseConfirmation, type FirebaseWebConfig, sendFirebasePhoneSms } from '../lib/firebaseAuth'
+import { cleanSmsError, type FirebaseConfirmation, type FirebaseWebConfig, sendFirebasePhoneSms } from '../lib/firebaseAuth'
 import { Logo } from './Logo'
 
 type AuthConfigOut = {
@@ -36,7 +36,16 @@ export function SecurityVerificationGate({
   const [info, setInfo] = useState('')
   const [error, setError] = useState('')
   const [smsBusy, setSmsBusy] = useState(false)
+  const [resendLeft, setResendLeft] = useState(0)
   const smsConfirmRef = useRef<FirebaseConfirmation | null>(null)
+
+  useEffect(() => {
+    if (resendLeft <= 0) return
+    const id = window.setInterval(() => {
+      setResendLeft((s) => (s > 1 ? s - 1 : 0))
+    }, 1000)
+    return () => clearInterval(id)
+  }, [resendLeft])
 
   const authConfig = useQuery({
     queryKey: ['auth-config'],
@@ -79,6 +88,7 @@ export function SecurityVerificationGate({
       setError('')
       setPhone(data.phone || formattedCheck.e164)
       setPhoneStep('email_otp')
+      setResendLeft(45)
       setInfo(`Sent a 6-digit phone-link OTP to your verified email (${email}).`)
     },
     onError: (err) => setError(err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not send phone-link OTP.')),
@@ -99,7 +109,7 @@ export function SecurityVerificationGate({
     setInfo('')
     const cfg = authConfig.data?.firebase
     if (!cfg) {
-      setError('Firebase SMS is not configured yet on the server — use "Verify via Email OTP" below.')
+      setError('SMS OTP is unavailable right now — use Email OTP below.')
       return
     }
     if (!formattedCheck.valid) {
@@ -113,9 +123,10 @@ export function SecurityVerificationGate({
       smsConfirmRef.current = confirmation
       setPhone(formatted)
       setPhoneStep('sms_otp')
+      setResendLeft(45)
       setInfo(`SMS OTP message sent to ${formatted}! Enter the 6-digit code from your phone messages.`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send SMS OTP. You can use Email-Linked Phone OTP right below.')
+      setError(cleanSmsError(err))
     } finally {
       setSmsBusy(false)
     }
@@ -213,7 +224,7 @@ export function SecurityVerificationGate({
                 placeholder="Enter 6-digit Email OTP"
                 value={emailCode}
                 onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                className="font-mono tracking-[0.35em]"
+                className="pr-10 font-mono tracking-[0.22em] placeholder:tracking-normal"
               />
               <KeyRound size={15} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
             </div>
@@ -227,17 +238,17 @@ export function SecurityVerificationGate({
             </button>
           </div>
         ) : !phoneVerified ? (
-          /* Step 2: Phone Verification (Firebase SMS OTP + Email-Linked Phone OTP) */
+          /* Step 2: Phone Verification (SMS OTP + Email-Linked Phone OTP) */
           <div className="space-y-3 rounded-xl border border-white/10 bg-black/30 p-4">
             <p className="text-xs font-semibold uppercase tracking-wider text-cyan">
               Step 2 · Link &amp; Verify Phone Number with {email}
             </p>
-            <div className="flex gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[165px,1fr]">
               <select
                 value={countryDial}
                 disabled={phoneStep !== 'input'}
                 onChange={(e) => setCountryDial(e.target.value)}
-                className="w-40 shrink-0 rounded-md border border-white/15 bg-ink px-2.5 py-2 text-xs text-white"
+                className="w-full rounded-md border border-white/15 bg-ink px-2.5 py-2.5 text-xs text-white"
               >
                 {COUNTRIES.map((c) => (
                   <option key={c.code} value={c.dial}>
@@ -250,7 +261,8 @@ export function SecurityVerificationGate({
                 value={phone}
                 disabled={phoneStep !== 'input'}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="9876543210"
+                placeholder="Enter 10-digit mobile number"
+                className="w-full"
               />
             </div>
 
@@ -264,7 +276,7 @@ export function SecurityVerificationGate({
                     className="flex w-full items-center justify-center gap-2 rounded-lg bg-lime py-2.5 text-xs font-bold text-ink hover:opacity-90 disabled:opacity-50"
                   >
                     <MessageSquare size={15} />
-                    {smsBusy ? 'Sending SMS OTP...' : 'Send SMS Message OTP to Phone (Firebase)'}
+                    {smsBusy ? 'Sending SMS OTP...' : 'Send SMS OTP to Phone'}
                   </button>
                 )}
                 <button
@@ -278,7 +290,7 @@ export function SecurityVerificationGate({
                 </button>
                 {!authConfig.data?.firebase_phone_enabled && (
                   <p className="text-[11px] leading-4 text-slate-400">
-                    Links this mobile number exclusively to <strong>{email}</strong> using a 6-digit OTP sent to your verified inbox. (Firebase SMS Message OTP activates automatically if Firebase Web keys are added on Render.)
+                    Links this mobile number exclusively to <strong>{email}</strong> using a 6-digit OTP sent to your verified inbox.
                   </p>
                 )}
               </div>
@@ -291,33 +303,45 @@ export function SecurityVerificationGate({
                     placeholder={phoneStep === 'sms_otp' ? 'Enter 6-digit SMS OTP' : 'Enter 6-digit Email OTP'}
                     value={phoneCode}
                     onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className="font-mono tracking-[0.35em]"
+                    className="pr-10 font-mono tracking-[0.22em] placeholder:tracking-normal"
                   />
                   <KeyRound size={15} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <button
                     type="button"
-                    disabled={phoneCode.length !== 6 || confirmPhoneEmailOtp.isPending || smsBusy}
+                    disabled={resendLeft > 0 || smsBusy || sendPhoneEmailOtp.isPending}
                     onClick={() =>
-                      phoneStep === 'sms_otp' ? void handleConfirmFirebaseSms() : confirmPhoneEmailOtp.mutate()
+                      phoneStep === 'sms_otp' ? void handleSendFirebaseSms() : sendPhoneEmailOtp.mutate()
                     }
-                    className="flex-1 rounded-lg bg-lime py-2.5 text-xs font-bold text-ink disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 font-semibold text-cyan hover:underline disabled:opacity-50"
                   >
-                    {confirmPhoneEmailOtp.isPending || smsBusy ? 'Verifying...' : 'Confirm & Link Phone Number'}
+                    <RefreshCw size={12} />
+                    {resendLeft > 0 ? `Resend OTP in ${resendLeft}s` : 'Resend OTP'}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setPhoneStep('input')
                       setPhoneCode('')
+                      setResendLeft(0)
                       setError('')
                     }}
-                    className="rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-300 hover:bg-white/5"
+                    className="text-slate-400 hover:text-white"
                   >
-                    Change
+                    Change number
                   </button>
                 </div>
+                <button
+                  type="button"
+                  disabled={phoneCode.length !== 6 || confirmPhoneEmailOtp.isPending || smsBusy}
+                  onClick={() =>
+                    phoneStep === 'sms_otp' ? void handleConfirmFirebaseSms() : confirmPhoneEmailOtp.mutate()
+                  }
+                  className="w-full rounded-lg bg-lime py-2.5 text-xs font-bold text-ink disabled:opacity-50"
+                >
+                  {confirmPhoneEmailOtp.isPending || smsBusy ? 'Verifying...' : 'Confirm & Link Phone Number'}
+                </button>
               </div>
             )}
           </div>

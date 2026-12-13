@@ -13,3 +13,4 @@
 [class*="bg-[#111328]"] { background-color:#160703 !important }
 [class*="bg-[#07111e]"] { background-color:#080301 !important }
 @media (max-width: 640px) { .glass { backdrop-filter:blur(12px) } input, select { min-height:44px } button { min-height:40px } }
+.grecaptcha-badge { visibility: hidden !important; pointer-events: none !important; }

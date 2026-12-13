@@ -75,11 +75,26 @@ export async function sendFirebasePhoneSms(
 ): Promise<FirebaseConfirmation> {
   const fb = await loadFirebaseCompat()
   if (!fb || !fb.auth.RecaptchaVerifier) {
-    throw new Error('Firebase Phone Auth library unavailable.')
+    throw new Error('SMS verification service is currently unavailable. Use Email OTP instead.')
   }
   ensureInit(fb, cfg)
   const host = document.getElementById(recaptchaContainerId)
   if (host) host.innerHTML = ''
   const verifier = new fb.auth.RecaptchaVerifier(recaptchaContainerId, { size: 'invisible' })
   return await fb.auth().signInWithPhoneNumber(e164Phone, verifier)
+}
+
+export function cleanSmsError(err: unknown, fallback = 'Could not send SMS OTP. Try Email OTP below.'): string {
+  const raw = err instanceof Error ? err.message : String(err || '')
+  const stripped = raw.replace(/^Firebase:\s*/i, '').replace(/\s*\(auth\/[^)]+\)\.?/gi, '').trim()
+  if (/operation-not-allowed/i.test(raw) || /region/i.test(raw)) {
+    return 'SMS OTP is not active for this country code yet. Use Email OTP below or contact support.'
+  }
+  if (/too-many-requests|quota/i.test(raw)) {
+    return 'Too many SMS OTP requests right now. Wait a few minutes or verify via Email OTP.'
+  }
+  if (/invalid-phone-number/i.test(raw)) {
+    return 'Enter a valid mobile number with your country code.'
+  }
+  return stripped || fallback
 }
