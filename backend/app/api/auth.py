@@ -39,6 +39,12 @@ class LoginIn(BaseModel):
     device_id: str = Field(default="", max_length=128)
     device_label: str = Field(default="", max_length=120)
 
+class PinLoginIn(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    pin: str = Field(min_length=4, max_length=8)
+    device_id: str = Field(default="", max_length=128)
+    device_label: str = Field(default="", max_length=120)
+
 class EmailIn(BaseModel):
     email: str = Field(min_length=3, max_length=255)
 
@@ -244,6 +250,43 @@ def login(body: LoginIn, request: Request, background: BackgroundTasks, db: Sess
     user.failed_logins = 0; user.locked_until = None; user.last_login_at = now()
     db.commit(); db.refresh(user)
     _record_trusted_device_login(db, user, body.device_id, body.device_label, "Email & Password", background)
+    return token_response(user)
+
+@router.post("/pin-login")
+def pin_login(body: PinLoginIn, request: Request, background: BackgroundTasks, db: Session = Depends(get_db)):
+    settings = get_settings()
+    if not body.pin.isdigit():
+        raise HTTPException(422, "Master Security PIN must contain 4 to 8 digits.")
+    email = normalise_email(body.email, strict=False)
+    user = find_user(db, email)
+    if not user:
+        raise HTTPException(401, "No account found for this email.")
+    if not user.is_active:
+        raise HTTPException(403, "This account has been suspended by an administrator.")
+    locked_until = aware(user.locked_until)
+    if locked_until and locked_until > now():
+        minutes = max(1, int((locked_until - now()).total_seconds() // 60) + 1)
+        raise HTTPException(423, f"Too many failed attempts. Try again in {minutes} minute{'s' if minutes != 1 else ''}.")
+    guard = db.scalar(select(GuardSettings).where(GuardSettings.user_id == user.id))
+    if not guard or not guard.pin_hash:
+        raise HTTPException(400, "No Master Security PIN is configured for this account yet.")
+    if not verify_password(body.pin, guard.pin_hash):
+        user.failed_logins = (user.failed_logins or 0) + 1
+        remaining = settings.max_failed_logins - user.failed_logins
+        if remaining <= 0:
+            user.locked_until = now() + timedelta(minutes=settings.lockout_minutes); user.failed_logins = 0
+            db.commit()
+            client = request.client.host if request.client else "unknown"
+            html_body, text_body = alert_email("Account temporarily locked", [
+                f"We locked your account for {settings.lockout_minutes} minutes after {settings.max_failed_logins} incorrect Master PIN login attempts.",
+                f"Source address: {client}"], "If this was not you, reset your password now from the sign-in screen.")
+            background.add_task(send_email, user.email, "Account temporarily locked", html_body, text_body)
+            raise HTTPException(423, f"Too many failed attempts. Account locked for {settings.lockout_minutes} minutes.")
+        db.commit()
+        raise HTTPException(401, f"Incorrect Master Security PIN. {remaining} attempt{'s' if remaining != 1 else ''} left.")
+    user.failed_logins = 0; user.locked_until = None; user.last_login_at = now()
+    db.commit(); db.refresh(user)
+    _record_trusted_device_login(db, user, body.device_id, body.device_label, "Master Security PIN", background)
     return token_response(user)
 
 def pwd_needs_update(hashed: str) -> bool:

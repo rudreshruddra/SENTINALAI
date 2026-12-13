@@ -12,7 +12,7 @@ import { COUNTRIES, formatPhoneWithCountry } from '../lib/countries'
 import { type FirebaseConfirmation, type FirebaseWebConfig, cleanSmsError, sendFirebasePhoneSms, signInWithGooglePicker } from '../lib/firebaseAuth'
 
 type AuthMode = 'login' | 'register' | 'verify' | 'forgot'
-type TryWayTab = 'none' | 'phone' | 'email_otp'
+type TryWayTab = 'none' | 'phone' | 'email_otp' | 'pin'
 type AuthConfig = {
   verification_required: boolean
   email_delivery: 'smtp' | 'outbox'
@@ -53,6 +53,8 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
   const [phoneOtpStep, setPhoneOtpStep] = useState<'input' | 'sms' | 'email_otp'>('input')
   const [tryOtpSent, setTryOtpSent] = useState(false)
   const [tryOtpCode, setTryOtpCode] = useState('')
+  const [masterPinLogin, setMasterPinLogin] = useState('')
+  const [pinBusy, setPinBusy] = useState(false)
   const [googleBusy, setGoogleBusy] = useState(false)
   const [bioReady, setBioReady] = useState(false)
   const [bioBusy, setBioBusy] = useState(false)
@@ -335,6 +337,30 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
     }
   }
 
+  const handleMasterPinSignIn = async () => {
+    setErrorMsg('')
+    setInfo('')
+    if (!email.trim()) return setErrorMsg('Enter your account email address first.')
+    if (masterPinLogin.length < 4) return setErrorMsg('Enter your 4–8 digit Master Security PIN.')
+    setPinBusy(true)
+    try {
+      const { data } = await api.post<{ access_token: string; user: SessionUser }>('/auth/pin-login', {
+        email: email.trim(),
+        pin: masterPinLogin,
+        device_id: getOrCreateDeviceId(),
+        device_label: getDeviceLabel(),
+      })
+      sessionStorage.setItem('sentinel_guard_unlocked', '1')
+      sessionStorage.setItem('zolguard_session_pin', masterPinLogin)
+      setMasterPinLogin('')
+      completeSignIn(data.access_token, data.user)
+    } catch (err) {
+      setErrorMsg(apiError(err, 'Incorrect Master Security PIN.'))
+    } finally {
+      setPinBusy(false)
+    }
+  }
+
   const passwordToCheck = mode === 'forgot' ? newPassword : password
   const passwordValid = PASSWORD_CHECKS.every(([, test]) => test(passwordToCheck))
 
@@ -579,12 +605,12 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
               <button
                 type="button"
                 onClick={() => {
-                  setTryWay((prev) => (prev === 'none' ? 'phone' : 'none'))
+                  setTryWay((prev) => (prev === 'none' ? 'pin' : 'none'))
                   setErrorMsg('')
                 }}
                 className="font-semibold text-lime hover:underline"
               >
-                {tryWay === 'none' ? 'Try another way (Phone / Google / OTP)?' : 'Hide other sign-in options'}
+                {tryWay === 'none' ? 'Try another way (Master PIN / Phone / OTP)?' : 'Hide other sign-in options'}
               </button>
               <Link to="/forgot-password" className="font-medium text-cyan hover:underline">
                 Reset password
@@ -615,7 +641,17 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
           <div className="mt-5 space-y-3 rounded-xl border border-cyan/30 bg-black/35 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold uppercase tracking-wider text-cyan">Try Another Way to Sign In</p>
-              <div className="flex gap-1.5 text-[11px]">
+              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTryWay('pin')
+                    setMasterPinLogin('')
+                  }}
+                  className={`rounded px-2 py-1 font-medium ${tryWay === 'pin' ? 'bg-lime text-ink' : 'bg-white/10 text-slate-300'}`}
+                >
+                  Master PIN
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -641,7 +677,33 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
               </div>
             </div>
 
-            {tryWay === 'phone' ? (
+            {tryWay === 'pin' ? (
+              <div className="space-y-2.5">
+                <p className="text-xs text-slate-400">
+                  Sign in directly to <strong>{email || 'your account'}</strong> using your active 4–8 digit Master Security PIN:
+                </p>
+                <div className="relative">
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    placeholder="Enter 4–8 digit Master Security PIN"
+                    value={masterPinLogin}
+                    onChange={(e) => setMasterPinLogin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                    className={`pr-10 font-mono ${masterPinLogin ? 'tracking-[0.25em]' : 'tracking-normal'}`}
+                  />
+                  <KeyRound size={15} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
+                </div>
+                <button
+                  type="button"
+                  disabled={pinBusy || masterPinLogin.length < 4 || !email.trim()}
+                  onClick={() => void handleMasterPinSignIn()}
+                  className="w-full rounded-md bg-lime py-2.5 text-xs font-bold text-ink disabled:opacity-50"
+                >
+                  {pinBusy ? 'Verifying Master PIN...' : 'Sign in with Master Security PIN'}
+                </button>
+              </div>
+            ) : tryWay === 'phone' ? (
               <div className="space-y-2.5">
                 <p className="text-xs text-slate-400">
                   Check your country code &amp; mobile number linked to your ZolGuard Google/Email account:

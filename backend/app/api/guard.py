@@ -25,7 +25,11 @@ EVIDENCE_TYPES = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp",
 
 
 class PinIn(BaseModel):
-    password: str = Field(min_length=1, max_length=128)
+    password: str | None = Field(default=None, max_length=128)
+    current_pin: str | None = Field(default=None, max_length=8)
+    pin: str = Field(min_length=4, max_length=8)
+
+class VerifyMasterPinIn(BaseModel):
     pin: str = Field(min_length=4, max_length=8)
 
 class GuardSettingsIn(BaseModel):
@@ -42,6 +46,7 @@ class GuardSettingsIn(BaseModel):
     screen_record_enabled: bool = False
     biometric_lock_enabled: bool = False
     password: str | None = Field(default=None, max_length=128)
+    master_pin: str | None = Field(default=None, max_length=8)
 
 class GrantIn(BaseModel):
     name: str = Field(min_length=2, max_length=120)
@@ -276,16 +281,33 @@ def get_guard(user: User = Depends(current_user), db: Session = Depends(get_db))
     _purge_revoked_locations(db, user, guard)
     return {**guard_payload(guard), "grants": len(active_grants(db, user)), "enrolled_angles_count": _enrolled_angles_count(db, user)}
 
+def _verify_owner_credential(user: User, guard: GuardSettings, password: str | None, current_pin: str | None) -> bool:
+    if password and verify_password(password, user.password_hash):
+        return True
+    if current_pin and guard.pin_hash and verify_password(current_pin, guard.pin_hash):
+        return True
+    return False
+
+@router.post("/verify-master-pin")
+def verify_master_pin_route(body: VerifyMasterPinIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    guard = guard_for(db, user)
+    if not guard.pin_hash:
+        return {"ok": True, "configured": False}
+    if not verify_password(body.pin, guard.pin_hash):
+        raise HTTPException(401, "Incorrect Master Security PIN.")
+    return {"ok": True, "configured": True}
+
 @router.post("/pin")
 def set_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if not verify_password(body.password, user.password_hash):
-        raise HTTPException(400, "Your account password is incorrect.")
+    guard = guard_for(db, user)
+    if not _verify_owner_credential(user, guard, body.password, body.current_pin):
+        msg = "Incorrect account password or current Master Security PIN." if guard.pin_hash else "Your account password is incorrect."
+        raise HTTPException(400, msg)
     require_digits(body.pin)
     if any(verify_password(body.pin, grant.pin_hash) for grant in active_grants(db, user)):
-        raise HTTPException(409, "This PIN is already assigned to someone with access. Choose a different owner PIN.")
-    guard = guard_for(db, user)
+        raise HTTPException(409, "This PIN is already assigned to an Authorized Guest. Choose a different Master PIN.")
     guard.pin_hash = hash_password(body.pin); guard.failed_streak = 0; guard.updated_at = now()
-    # Auto-activate full protection as soon as the Owner PIN is configured
+    # Auto-activate full protection as soon as the Master Security PIN is configured
     guard.enabled = True
     guard.lock_on_open = True
     guard.lock_on_move = True
@@ -296,24 +318,35 @@ def set_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depen
 
 @router.post("/duress-pin")
 def set_duress_pin(body: PinIn, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if not verify_password(body.password, user.password_hash):
-        raise HTTPException(400, "Your account password is incorrect.")
-    require_digits(body.pin)
     guard = guard_for(db, user)
+    if not _verify_owner_credential(user, guard, body.password, body.current_pin):
+        msg = "Incorrect account password or current Master Security PIN." if guard.pin_hash else "Your account password is incorrect."
+        raise HTTPException(400, msg)
+    require_digits(body.pin)
     if guard.pin_hash and verify_password(body.pin, guard.pin_hash):
-        raise HTTPException(409, "Duress PIN must be different from your normal Owner PIN.")
+        raise HTTPException(409, "Duress PIN must be different from your Master Security PIN.")
     if any(verify_password(body.pin, grant.pin_hash) for grant in active_grants(db, user)):
-        raise HTTPException(409, "Duress PIN cannot match an authorised guest PIN.")
+        raise HTTPException(409, "Duress PIN cannot match an Authorized Guest PIN.")
     guard.duress_pin_hash = hash_password(body.pin); guard.updated_at = now()
     db.commit()
     return guard_payload(guard)
 
 @router.post("/owner-face")
-async def upload_owner_face(file: UploadFile = File(...), x_device_id: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+async def upload_owner_face(
+    file: UploadFile = File(...),
+    x_device_id: str | None = Header(default=None),
+    x_master_pin: str | None = Header(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     require_trusted_device_for_profile_edit(db, user, x_device_id)
     content_type = (file.content_type or "").split(";")[0].strip().lower()
     if content_type not in {"image/jpeg", "image/png", "image/webp"}:
         raise HTTPException(415, "Use a JPEG, PNG, or WebP image.")
+    guard = guard_for(db, user)
+    if guard.pin_hash:
+        if not x_master_pin or not verify_password(x_master_pin, guard.pin_hash):
+            raise HTTPException(401, "Enter your active Master Security PIN before updating Primary Biometric Photo.")
     data = await file.read()
     if not data or len(data) > 5_000_000:
         raise HTTPException(413, "Face photo must be under 5 MB.")
@@ -350,11 +383,16 @@ async def enroll_owner_face_pack(
     files: list[UploadFile] = File(...),
     liveness_frame: UploadFile | None = File(None),
     x_device_id: str | None = Header(default=None),
+    x_master_pin: str | None = Header(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     """5-Angle + Anti-Spoof Liveness Owner Face Profile Enrollment."""
     require_trusted_device_for_profile_edit(db, user, x_device_id)
+    guard = guard_for(db, user)
+    if guard.pin_hash:
+        if not x_master_pin or not verify_password(x_master_pin, guard.pin_hash):
+            raise HTTPException(401, "Enter your active Master Security PIN to save your 5-Angle Biometric Profile.")
     if not files or len(files) > 8:
         raise HTTPException(422, "Provide 1 to 8 clear Owner angle captures.")
     raw_frames: list[tuple[bytes, str]] = []
@@ -432,10 +470,10 @@ async def update_settings(body: GuardSettingsIn, background: BackgroundTasks, us
     if body.enabled and not guard.pin_hash:
         raise HTTPException(409, "Set an owner PIN before enabling Device Guard.")
     if guard.enabled and not body.enabled:
-        if not body.password or not verify_password(body.password, user.password_hash):
-            raise HTTPException(400, "Enter your account password to turn Device Guard off.")
+        if not _verify_owner_credential(user, guard, body.password, body.master_pin):
+            raise HTTPException(400, "Enter your Master Security PIN or account password to turn Device Guard off.")
     was_enabled = guard.enabled
-    for key, value in body.model_dump(exclude={"password"}).items():
+    for key, value in body.model_dump(exclude={"password", "master_pin"}).items():
         setattr(guard, key, value)
     guard.updated_at = now(); db.commit()
     if was_enabled != guard.enabled:

@@ -6,20 +6,69 @@ import { TrustDeviceOtpModal, isNewDeviceOtpRequiredError } from './TrustDeviceO
 
 const TRANSPARENT_POSTER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
 
-function sampleLuma48(video: HTMLVideoElement): Float32Array | null {
+type OvalMetrics = {
+  luma: Float32Array
+  cx: number
+  cy: number
+  lrBalance: number
+  avgBright: number
+}
+
+function sampleOvalMetrics(video: HTMLVideoElement, canvas: HTMLCanvasElement): OvalMetrics | null {
   if (!video.videoWidth || !video.videoHeight) return null
-  const c = document.createElement('canvas')
-  c.width = 48
-  c.height = 48
-  const ctx = c.getContext('2d')
+  canvas.width = 48
+  canvas.height = 48
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) return null
   ctx.drawImage(video, 0, 0, 48, 48)
   const data = ctx.getImageData(0, 0, 48, 48).data
-  const out = new Float32Array(48 * 48)
-  for (let i = 0, p = 0; i < out.length; i++, p += 4) {
-    out[i] = (data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114) / 255
+  // Analyze strictly inside the central face oval (x: 12..36, y: 8..40) to ignore background curtains/windows
+  const x0 = 12
+  const x1 = 36
+  const y0 = 8
+  const y1 = 40
+  const ow = x1 - x0
+  const oh = y1 - y0
+  const luma = new Float32Array(ow * oh)
+  let sumBright = 0
+  let leftBright = 0
+  let rightBright = 0
+  let leftCnt = 0
+  let rightCnt = 0
+  let wSum = 0
+  let wx = 0
+  let wy = 0
+
+  let idx = 0
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const p = (y * 48 + x) * 4
+      const v = (data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114) / 255
+      luma[idx++] = v
+      sumBright += v
+      const nx = (x - x0) / (ow - 1) - 0.5 // -0.5 .. +0.5
+      const ny = (y - y0) / (oh - 1) - 0.5 // -0.5 .. +0.5
+      const weight = Math.max(0.05, 1.0 - v) // dark features (eyes, brows, nostrils, beard/mouth)
+      wSum += weight
+      wx += nx * weight
+      wy += ny * weight
+      if (nx < 0) {
+        leftBright += v
+        leftCnt++
+      } else {
+        rightBright += v
+        rightCnt++
+      }
+    }
   }
-  return out
+  const n = ow * oh
+  return {
+    luma,
+    cx: wSum > 0 ? wx / wSum : 0,
+    cy: wSum > 0 ? wy / wSum : 0,
+    lrBalance: (leftBright / Math.max(1, leftCnt)) - (rightBright / Math.max(1, rightCnt)),
+    avgBright: sumBright / n,
+  }
 }
 
 function lumaMeanDiff(a: Float32Array | null, b: Float32Array | null): number {
@@ -30,19 +79,21 @@ function lumaMeanDiff(a: Float32Array | null, b: Float32Array | null): number {
 }
 
 const STEPS = [
-  { key: 'front', title: '1 / 5 · Front Straight', prompt: 'Look directly at the camera inside the oval frame in clear light.' },
-  { key: 'left', title: '2 / 5 · Slight Left Turn', prompt: 'Gently turn your head ~15–25° to the left until the pose badge turns green.' },
-  { key: 'right', title: '3 / 5 · Slight Right Turn', prompt: 'Gently turn your head ~15–25° to the right until the pose badge turns green.' },
-  { key: 'tilt', title: '4 / 5 · Chin Up / Angle Shift', prompt: 'Tilt your chin slightly upward (or adjust lighting angle) for low-angle resilience.' },
-  { key: 'live', title: '5 / 5 · Live Motion Liveness Check', prompt: 'Tap Complete below, then blink or nod once gently over 1 second.' },
+  { key: 'front', title: '1 / 5 · Front Straight', prompt: 'Center your face straight inside the oval frame in clear light.' },
+  { key: 'left', title: '2 / 5 · Turn Head Left (~20°)', prompt: 'Turn your head clearly ~20° to the left until the pose badge turns green.' },
+  { key: 'right', title: '3 / 5 · Turn Head Right (~20°)', prompt: 'Turn your head clearly ~20° to the OPPOSITE side until green.' },
+  { key: 'tilt', title: '4 / 5 · Chin Up (~15°)', prompt: 'Tilt your chin visibly upward inside the oval until the pose badge turns green.' },
+  { key: 'live', title: '5 / 5 · Live Motion Liveness Check', prompt: 'Look straight, tap Complete below, then blink or nod once gently.' },
 ] as const
 
 export function OwnerFaceEnrollModal({
   open,
+  guardConfigured = false,
   onClose,
   onCompleted,
 }: {
   open: boolean
+  guardConfigured?: boolean
   onClose: () => void
   onCompleted: (info: { owner_face_path: string; enrolled_angles_count: number }) => void
 }) {
@@ -54,12 +105,15 @@ export function OwnerFaceEnrollModal({
   const [statusHint, setStatusHint] = useState('')
   const [poseReady, setPoseReady] = useState(false)
   const [poseDiffPct, setPoseDiffPct] = useState(0)
+  const [pinConfirm, setPinConfirm] = useState('')
   const [trustModalOpen, setTrustModalOpen] = useState(false)
   const [captured, setCaptured] = useState<{ blob: Blob; previewUrl: string; luma: Float32Array | null }[]>([])
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
-  const baseLumaRef = useRef<Float32Array | null>(null)
-  const nudgeCountRef = useRef<number>(0)
+  const workCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const basePoseRef = useRef<OvalMetrics | null>(null)
+  const step2DirRef = useRef<number>(0) // +1 or -1 relative to base, enforces true opposite turn on step 3
+  const latestMetricsRef = useRef<OvalMetrics | null>(null)
 
   const stopStream = () => {
     ;(window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen = false
@@ -77,9 +131,11 @@ export function OwnerFaceEnrollModal({
       setStatusHint('')
       setPoseReady(false)
       setPoseDiffPct(0)
+      setPinConfirm('')
       setBusy(false)
-      baseLumaRef.current = null
-      nudgeCountRef.current = 0
+      basePoseRef.current = null
+      step2DirRef.current = 0
+      latestMetricsRef.current = null
       captured.forEach((c) => URL.revokeObjectURL(c.previewUrl))
       setCaptured([])
       return
@@ -148,97 +204,174 @@ export function OwnerFaceEnrollModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, facing])
 
-  // Real-time pose variation & brightness monitor so each step records a distinct angle cleanly
+  // Real-time directional face-oval pose & brightness verification (prevents straight-on passes and background noise)
   useEffect(() => {
     if (!open || !ready) return
+    if (!workCanvasRef.current) {
+      workCanvasRef.current = document.createElement('canvas')
+    }
     const id = window.setInterval(() => {
       const v = videoRef.current
-      if (!v || !v.videoWidth) return
-      const cur = sampleLuma48(v)
-      if (!cur) return
-      let brightSum = 0
-      for (let i = 0; i < cur.length; i++) brightSum += cur[i]
-      const avgBright = brightSum / cur.length
-      if (avgBright < 0.06) {
+      const wc = workCanvasRef.current
+      if (!v || !v.videoWidth || !wc) return
+      // Self-heal if Android WebView momentarily paused the preview element
+      if (v.paused) {
+        void v.play().catch(() => {})
+      }
+      const m = sampleOvalMetrics(v, wc)
+      if (!m) return
+      latestMetricsRef.current = m
+      if (m.avgBright < 0.065) {
         setPoseReady(false)
         setPoseDiffPct(0)
-        setStatusHint('Too dark or camera lens covered — uncover lens / add light')
+        setStatusHint('Too dark or lens covered — move to clearer light')
         return
       }
-      if (stepIdx === 0 || !baseLumaRef.current) {
-        setPoseReady(true)
-        setPoseDiffPct(100)
-        setStatusHint('Centered face ready — tap Capture Angle 1')
+      const base = basePoseRef.current
+      if (stepIdx === 0 || !base) {
+        const centered = Math.abs(m.cx) < 0.16 && Math.abs(m.cy) < 0.18
+        setPoseReady(centered)
+        setPoseDiffPct(centered ? 100 : 40)
+        setStatusHint(centered ? 'Front pose centered ✓ — tap Capture Angle 1' : 'Center your face straight inside the green oval')
         return
       }
-      const diff = lumaMeanDiff(cur, baseLumaRef.current)
-      const pct = Math.min(100, Math.round((diff / 0.04) * 100))
+      const ovalDiff = lumaMeanDiff(m.luma, base.luma)
+      const dx = m.cx - base.cx
+      const da = m.lrBalance - base.lrBalance
+      const dy = m.cy - base.cy
+      const shiftMag = Math.max(Math.abs(dx), Math.abs(da) * 0.75)
+      const pct = Math.min(100, Math.round((Math.max(ovalDiff / 0.05, shiftMag / 0.028)) * 75))
       setPoseDiffPct(pct)
-      if (stepIdx >= 1 && stepIdx <= 3) {
-        if (diff >= 0.025) {
-          setPoseReady(true)
-          setStatusHint('Angle shift detected ✓ — tap Capture')
-        } else {
-          setPoseReady(false)
-          setStatusHint(
-            stepIdx === 1
-              ? 'Turn your head ~15–25° LEFT from center'
-              : stepIdx === 2
-                ? 'Turn your head ~15–25° RIGHT from center'
-                : 'Tilt chin slightly UP for angle 4',
-          )
-        }
+
+      if (stepIdx === 1) {
+        const okTurn = ovalDiff >= 0.042 && (Math.abs(dx) >= 0.020 || Math.abs(da) >= 0.032)
+        setPoseReady(okTurn)
+        setStatusHint(okTurn ? 'Left head turn verified ✓ — tap Capture' : 'Turn head ~20° LEFT (do not face straight)')
+      } else if (stepIdx === 2) {
+        const prevDir = step2DirRef.current
+        const curDir = Math.abs(dx) >= Math.abs(da) ? Math.sign(dx) : Math.sign(da)
+        const oppositeOk = prevDir === 0 || (curDir !== 0 && curDir !== prevDir)
+        const okOpposite = ovalDiff >= 0.042 && oppositeOk && (Math.abs(dx) >= 0.018 || Math.abs(da) >= 0.028)
+        setPoseReady(okOpposite)
+        setStatusHint(
+          okOpposite
+            ? 'Opposite side turn verified ✓ — tap Capture'
+            : !oppositeOk && ovalDiff >= 0.042
+              ? 'Turn to the OPPOSITE side (~20° Right)!'
+              : 'Turn head ~20° RIGHT from center',
+        )
+      } else if (stepIdx === 3) {
+        const okChin = ovalDiff >= 0.036 && (Math.abs(dy) >= 0.013 || Math.abs(m.avgBright - base.avgBright) >= 0.04)
+        setPoseReady(okChin)
+        setStatusHint(okChin ? 'Chin-up / tilt angle verified ✓ — tap Capture' : 'Tilt chin clearly UP ~15° inside the oval')
       } else {
         setPoseReady(true)
-        setStatusHint('Tap Complete below, then blink or nod slightly')
+        setStatusHint('Look centered, tap Complete, then blink or nod once')
       }
-    }, 220)
+    }, 240)
     return () => clearInterval(id)
   }, [open, ready, stepIdx])
 
   const grabFrame = (): Promise<Blob | null> => {
     const v = videoRef.current
-    if (!v || !v.videoWidth) return Promise.resolve(null)
+    if (!v || !v.videoWidth || !v.videoHeight) return Promise.resolve(null)
     const canvas = document.createElement('canvas')
-    canvas.width = v.videoWidth
-    canvas.height = v.videoHeight
-    canvas.getContext('2d')?.drawImage(v, 0, 0, canvas.width, canvas.height)
-    return new Promise((resolve) => canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.9))
+    const maxDim = 960
+    const scale = Math.min(1, maxDim / Math.max(v.videoWidth, v.videoHeight))
+    canvas.width = Math.max(1, Math.round(v.videoWidth * scale))
+    canvas.height = Math.max(1, Math.round(v.videoHeight * scale))
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return Promise.resolve(null)
+    ctx.drawImage(v, 0, 0, canvas.width, canvas.height)
+
+    const fallbackDataUrlBlob = (): Blob | null => {
+      try {
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.88)
+        const b64 = dataUrl.split(',')[1] || ''
+        if (!b64) return null
+        const bin = atob(b64)
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        return new Blob([bytes], { type: 'image/jpeg' })
+      } catch {
+        return null
+      }
+    }
+
+    return new Promise((resolve) => {
+      let done = false
+      const timer = window.setTimeout(() => {
+        if (done) return
+        done = true
+        resolve(fallbackDataUrlBlob())
+      }, 1100)
+      canvas.toBlob(
+        (b) => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          resolve(b && b.size > 0 ? b : fallbackDataUrlBlob())
+        },
+        'image/jpeg',
+        0.88,
+      )
+    })
   }
+
+  const sessionPin = typeof window !== 'undefined' ? sessionStorage.getItem('zolguard_session_pin') || '' : ''
+  const needsPinInput = guardConfigured && !sessionPin
 
   const captureStep = async () => {
     setError('')
     const v = videoRef.current
-    const lumaNow = v ? sampleLuma48(v) : null
+    if (!workCanvasRef.current) workCanvasRef.current = document.createElement('canvas')
+    const metricsNow = (v ? sampleOvalMetrics(v, workCanvasRef.current) : null) || latestMetricsRef.current
     const blob = await grabFrame()
-    if (!blob) return setError('Camera frame not ready yet.')
+    if (!blob) return setError('Camera frame not ready yet — wait 1 second and tap Capture again.')
 
     if (stepIdx === 0) {
-      baseLumaRef.current = lumaNow
-    } else if (stepIdx >= 1 && stepIdx <= 3 && !poseReady && nudgeCountRef.current < 1) {
-      nudgeCountRef.current += 1
-      setError('Hold a slightly more distinct head turn (~15–25°) so every saved angle protects you better — or tap Capture again to proceed.')
-      return
+      if (!poseReady) return setError('Center your face straight inside the oval in clear lighting first.')
+      basePoseRef.current = metricsNow
+      step2DirRef.current = 0
+    } else if (stepIdx >= 1 && stepIdx <= 3) {
+      if (!poseReady) {
+        return setError(
+          stepIdx === 1
+            ? 'Turn your head clearly ~20° LEFT before capturing Angle 2.'
+            : stepIdx === 2
+              ? 'Turn your head clearly ~20° RIGHT (opposite side) before capturing Angle 3.'
+              : 'Tilt your chin upward ~15° before capturing Angle 4.',
+        )
+      }
+      if (stepIdx === 1 && metricsNow && basePoseRef.current) {
+        const dx = metricsNow.cx - basePoseRef.current.cx
+        const da = metricsNow.lrBalance - basePoseRef.current.lrBalance
+        step2DirRef.current = Math.abs(dx) >= Math.abs(da) ? Math.sign(dx) : Math.sign(da)
+      }
     }
 
     if (stepIdx < STEPS.length - 1) {
-      nudgeCountRef.current = 0
       const previewUrl = URL.createObjectURL(blob)
-      setCaptured((prev) => [...prev, { blob, previewUrl, luma: lumaNow }])
+      setCaptured((prev) => [...prev, { blob, previewUrl, luma: metricsNow?.luma || null }])
       setStepIdx((i) => i + 1)
       return
+    }
+
+    const activePin = sessionPin || pinConfirm.trim()
+    if (guardConfigured && activePin.length < 4) {
+      return setError('Enter your active 4–8 digit Master Security PIN below to authorize saving your Primary Biometric Profile.')
     }
 
     // Step 5 (Final): multi-frame 1-second live burst to pick peak natural blink/head motion
     setBusy(true)
     setStatusHint('Blink once or nod gently right now...')
     try {
-      const burst: { blob: Blob; luma: Float32Array | null }[] = [{ blob, luma: lumaNow }]
-      for (const delayMs of [380, 420]) {
+      const burst: { blob: Blob; luma: Float32Array | null }[] = [{ blob, luma: metricsNow?.luma || null }]
+      for (const delayMs of [340, 380]) {
         await new Promise((r) => window.setTimeout(r, delayMs))
-        const nextLuma = videoRef.current ? sampleLuma48(videoRef.current) : null
+        const nextM = videoRef.current && workCanvasRef.current ? sampleOvalMetrics(videoRef.current, workCanvasRef.current) : null
         const nextBlob = await grabFrame()
-        if (nextBlob) burst.push({ blob: nextBlob, luma: nextLuma })
+        if (nextBlob) burst.push({ blob: nextBlob, luma: nextM?.luma || null })
       }
       let frameA = burst[0].blob
       let frameB = burst[burst.length - 1].blob
@@ -259,14 +392,21 @@ export function OwnerFaceEnrollModal({
       if (frameB) {
         form.append('liveness_frame', new File([frameB], 'liveness.jpg', { type: 'image/jpeg' }))
       }
-      const { data } = await api.post<{ owner_face_path: string; enrolled_angles_count: number }>('/guard/owner-face/enroll-pack', form)
+      const headers: Record<string, string> = {}
+      if (activePin) headers['x-master-pin'] = activePin
+      const { data } = await api.post<{ owner_face_path: string; enrolled_angles_count: number }>(
+        '/guard/owner-face/enroll-pack',
+        form,
+        { headers },
+      )
+      if (activePin) sessionStorage.setItem('zolguard_session_pin', activePin)
       onCompleted(data)
       onClose()
     } catch (err) {
       if (isNewDeviceOtpRequiredError(err)) {
         setTrustModalOpen(true)
       } else {
-        setError(apiError(err, 'Could not save 5-angle Primary Biometric Profile. Ensure live movement and retry step 5.'))
+        setError(apiError(err, 'Could not save 5-angle Primary Biometric Profile. Verify your Master Security PIN & retry.'))
       }
     } finally {
       setBusy(false)
@@ -360,6 +500,21 @@ export function OwnerFaceEnrollModal({
           </div>
         )}
 
+        {stepIdx === STEPS.length - 1 && needsPinInput && (
+          <div className="space-y-1.5 rounded-lg border border-cyan/30 bg-black/30 p-3">
+            <p className="text-[11px] font-semibold text-cyan">Confirm Active Master Security PIN</p>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={8}
+              placeholder="Enter 4–8 digit Master PIN"
+              value={pinConfirm}
+              onChange={(e) => setPinConfirm(e.target.value.replace(/\D/g, '').slice(0, 8))}
+              className="text-xs"
+            />
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
@@ -375,8 +530,8 @@ export function OwnerFaceEnrollModal({
                 type="button"
                 onClick={() => {
                   captured.forEach((c) => URL.revokeObjectURL(c.previewUrl))
-                  baseLumaRef.current = null
-                  nudgeCountRef.current = 0
+                  basePoseRef.current = null
+                  step2DirRef.current = 0
                   setCaptured([])
                   setStepIdx(0)
                   setError('')
@@ -388,7 +543,7 @@ export function OwnerFaceEnrollModal({
             )}
             <button
               type="button"
-              disabled={!ready || busy}
+              disabled={!ready || busy || !poseReady}
               onClick={() => void captureStep()}
               className="inline-flex items-center gap-1.5 rounded-md bg-cyan px-4 py-2 text-xs font-bold text-ink disabled:opacity-50"
             >
@@ -396,7 +551,9 @@ export function OwnerFaceEnrollModal({
               {busy
                 ? 'Verifying Liveness & Saving...'
                 : stepIdx < STEPS.length - 1
-                  ? `Capture Angle ${stepIdx + 1}`
+                  ? poseReady
+                    ? `Capture Angle ${stepIdx + 1}`
+                    : `Adjust Pose (${stepIdx + 1}/5)`
                   : 'Complete Liveness & Save Profile'}
             </button>
           </div>

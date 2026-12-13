@@ -173,7 +173,13 @@ export function AppShell() {
   }, [guard.data?.enabled, guard.data?.lock_on_open])
 
   useEffect(() => {
-    const onLockEvent = () => setLocked(true)
+    const onLockEvent = (ev: Event) => {
+      const reason = (ev as CustomEvent<{ reason?: string }>).detail?.reason
+      sessionStorage.removeItem('sentinel_guard_unlocked')
+      sessionStorage.removeItem('zolguard_session_pin')
+      if (reason) setLockReason(reason)
+      setLocked(true)
+    }
     window.addEventListener('sentinel:lock-now', onLockEvent)
     return () => window.removeEventListener('sentinel:lock-now', onLockEvent)
   }, [])
@@ -186,6 +192,7 @@ export function AppShell() {
         // Keep Temporary Guest Pass / active guest sessions governed by their own timer & face guard
         if (handoffSession || guestSession) return
         sessionStorage.removeItem('sentinel_guard_unlocked')
+        sessionStorage.removeItem('zolguard_session_pin')
         setLockReason('Session resumed from background — enter Master Security PIN to unlock.')
         setLocked(true)
       }
@@ -527,6 +534,8 @@ export function AppShell() {
     .toUpperCase()
 
   const signOut = () => {
+    sessionStorage.removeItem('sentinel_guard_unlocked')
+    sessionStorage.removeItem('zolguard_session_pin')
     void stopNativeBackgroundService()
     clearSession()
     client.clear()
@@ -669,6 +678,7 @@ export function AppShell() {
               type="button"
               onClick={() => {
                 sessionStorage.removeItem('sentinel_guard_unlocked')
+                sessionStorage.removeItem('zolguard_session_pin')
                 setLocked(true)
               }}
               title="Lock with Device Guard"

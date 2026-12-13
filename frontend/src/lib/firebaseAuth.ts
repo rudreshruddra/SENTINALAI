@@ -207,8 +207,14 @@ async function sendNativeAndroidPhoneSms(e164Phone: string): Promise<FirebaseCon
   })
 }
 
-export function cleanSmsError(err: unknown, fallback = 'Could not send SMS OTP. Try Email OTP below.'): string {
+export function cleanSmsError(err: unknown, fallback = 'Could not complete verification. Try Email OTP below.'): string {
   const raw = err instanceof Error ? err.message : String(err || '')
+  if (/^\s*10:\s*$|\bApiException:\s*10\b|\bDEVELOPER_ERROR\b/i.test(raw)) {
+    return 'Google Sign-In configuration needs SHA-1 fingerprint on Firebase Android app (com.rudresh.sentinelai). Use Email/Password, Master PIN, or Phone OTP for now.'
+  }
+  if (/12500|sign_in_failed/i.test(raw)) {
+    return 'Google Sign-In provider is not enabled yet in Firebase Console. Use Email/Password, Master PIN, or Phone OTP.'
+  }
   if (/unauthorized-domain/i.test(raw)) {
     return 'SMS verification is not authorized on this app origin yet. Open the web app or verify via Email OTP below.'
   }

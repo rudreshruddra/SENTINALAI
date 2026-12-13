@@ -10,7 +10,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 from app.api.auth import require_trusted_device_for_profile_edit
 from app.core.config import BACKEND_DIR
-from app.core.security import current_user, websocket_user_id
+from app.core.security import current_user, verify_password, websocket_user_id
 from app.database import SessionLocal, get_db
 from app.models import BrowserDeviceState, BrowserStateMetric, Device, EventAcknowledgement, Geofence, GuardSettings, LiveLocationState, NotificationPreference, SecurityEvent, TrustedContact, User, UserProfile
 from app.schemas import AskIn, BrowserConnectIn, BrowserSyncIn, ContactIn, DashboardOut, DeviceIn, DeviceUpdateIn, GeofenceIn, LocationUpdateIn, NotificationIn, ProfileIn
@@ -51,11 +51,21 @@ def update_me(body: ProfileIn, x_device_id: str | None = Header(default=None), u
     user.full_name = body.full_name; profile.phone = body.phone; profile.location_label = body.location_label; profile.emergency_mode = body.emergency_mode
     db.commit(); return {"ok": True}
 @router.post("/me/avatar")
-async def upload_avatar(file: UploadFile = File(...), x_device_id: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
+async def upload_avatar(
+    file: UploadFile = File(...),
+    x_device_id: str | None = Header(default=None),
+    x_master_pin: str | None = Header(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     require_trusted_device_for_profile_edit(db, user, x_device_id)
     if file.content_type not in {"image/jpeg", "image/png", "image/webp"}: raise HTTPException(415, "Use a JPEG, PNG, or WebP image")
     content = await file.read()
     if len(content) > 5_000_000: raise HTTPException(413, "Image must be smaller than 5 MB")
+    guard = db.scalar(select(GuardSettings).where(GuardSettings.user_id == user.id))
+    if guard and guard.pin_hash:
+        if not x_master_pin or not verify_password(x_master_pin, guard.pin_hash):
+            raise HTTPException(401, "Enter your active Master Security PIN before updating your face photo.")
     extension = {"image/jpeg":"jpg", "image/png":"png", "image/webp":"webp"}[file.content_type]
     filename = f"{user.id}-{uuid4().hex}.{extension}"; (UPLOAD_DIR / filename).write_bytes(content)
     sig = compute_face_signature(content)

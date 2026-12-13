@@ -236,19 +236,38 @@ export function DeviceGuard() {
     mutationFn: async () => {
       const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Verify Biometrics to modify Master Security PIN')
       if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
-      return api.post('/guard/pin', { password: pinPassword, pin: ownerPin })
+      const cred = pinPassword.trim()
+      return api.post('/guard/pin', {
+        password: cred,
+        current_pin: /^\d{4,8}$/.test(cred) ? cred : undefined,
+        pin: ownerPin,
+      })
     },
     onSuccess: () => {
       setPinPassword('')
       setOwnerPin('')
-      setFeedback({ kind: 'ok', text: 'Master Security PIN saved. You can now arm Device Guard.' })
+      sessionStorage.removeItem('sentinel_guard_unlocked')
+      sessionStorage.removeItem('zolguard_session_pin')
+      setFeedback({ kind: 'ok', text: 'Master Security PIN updated! Locking once so you can verify your new PIN across ZolGuard.' })
       void client.invalidateQueries({ queryKey: ['guard'] })
+      window.dispatchEvent(
+        new CustomEvent('sentinel:lock-now', {
+          detail: { reason: 'Master Security PIN updated! Enter your NEW Master PIN to unlock and apply across the app.' },
+        }),
+      )
     },
     onError: (err) => setFeedback({ kind: 'err', text: err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save Master Security PIN.') }),
   })
 
   const setDuressMutation = useMutation({
-    mutationFn: () => api.post('/guard/duress-pin', { password: duressPassword, pin: duressPin }),
+    mutationFn: () => {
+      const cred = duressPassword.trim()
+      return api.post('/guard/duress-pin', {
+        password: cred,
+        current_pin: /^\d{4,8}$/.test(cred) ? cred : undefined,
+        pin: duressPin,
+      })
+    },
     onSuccess: () => {
       setDuressPassword('')
       setDuressPin('')
@@ -262,12 +281,20 @@ export function DeviceGuard() {
     mutationFn: async (file: File) => {
       const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Verify Biometrics to update Primary Biometric Identity')
       if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
+      let activePin = sessionStorage.getItem('zolguard_session_pin') || ''
+      if (guard.data?.configured && !activePin) {
+        const entered = window.prompt('Enter your active Master Security PIN to authorize saving your Primary Face:')
+        if (!entered) throw new Error('Master Security PIN is required before updating Primary Biometric Photo.')
+        activePin = entered.trim()
+      }
       const fd = new FormData()
       fd.append('file', file)
-      return api.post('/guard/owner-face', fd)
+      const headers: Record<string, string> = {}
+      if (activePin) headers['x-master-pin'] = activePin
+      return api.post('/guard/owner-face', fd, { headers })
     },
     onSuccess: () => {
-      setFeedback({ kind: 'ok', text: 'Owner/Admin face identity locked. Accessed users cannot enroll this face.' })
+      setFeedback({ kind: 'ok', text: 'Primary Biometric Identity locked with your active Master Security PIN.' })
       void client.invalidateQueries({ queryKey: ['guard'] })
       void client.invalidateQueries({ queryKey: ['me'] })
     },
@@ -276,7 +303,7 @@ export function DeviceGuard() {
         setTrustModalOpen(true)
         return
       }
-      setFeedback({ kind: 'err', text: err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save Owner/Admin face.') })
+      setFeedback({ kind: 'err', text: err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save Primary Biometric face.') })
     },
   })
 
@@ -286,6 +313,7 @@ export function DeviceGuard() {
         const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to turn OFF Device Guard')
         if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required to turn OFF Device Guard.')
       }
+      const cred = (next.password || '').trim()
       return api.put('/guard/settings', {
         enabled: next.enabled,
         photo_after: next.photo_after,
@@ -299,7 +327,8 @@ export function DeviceGuard() {
         move_range_meters: next.move_range_meters,
         screen_record_enabled: Boolean(next.screen_record_enabled ?? shieldPrefs.screenRecordEnabled),
         biometric_lock_enabled: Boolean(next.biometric_lock_enabled),
-        password: next.password,
+        password: cred || undefined,
+        master_pin: /^\d{4,8}$/.test(cred) ? cred : undefined,
       })
     },
     onSuccess: () => {
@@ -665,12 +694,12 @@ export function DeviceGuard() {
             <h2 className="font-semibold">{draft.configured ? 'Update Master Security PIN' : 'Step 1: Set Master Security PIN'}</h2>
           </div>
           <p className="mt-1.5 text-xs leading-5 text-slate-400">
-            Your 4–8 digit Master Security PIN unlocks this device and silences the intruder alarm. Your account password is required to modify it.
+            Your 4–8 digit Master Security PIN applies everywhere across ZolGuard (Sign-In, Lock Screen, Biometric Profile, Guest Pass &amp; Settings). Verify with your {draft.configured ? 'current Master PIN or account password' : 'account password'}.
           </p>
           <div className="mt-4 space-y-3">
             <input
               type="password"
-              placeholder="Account password"
+              placeholder={draft.configured ? 'Current Master PIN or Account Password' : 'Account password'}
               value={pinPassword}
               onChange={(e) => setPinPassword(e.target.value)}
             />
@@ -736,7 +765,7 @@ export function DeviceGuard() {
               <div className="mt-2.5 grid gap-2 sm:grid-cols-3">
                 <input
                   type="password"
-                  placeholder="Account password"
+                  placeholder={draft.configured ? 'Master PIN or Password' : 'Account password'}
                   value={duressPassword}
                   onChange={(e) => setDuressPassword(e.target.value)}
                 />
@@ -1094,7 +1123,7 @@ export function DeviceGuard() {
             {turningOff && (
               <input
                 type="password"
-                placeholder="Enter account password to disarm Device Guard"
+                placeholder="Enter Master Security PIN or account password to disarm Device Guard"
                 value={disablePassword}
                 onChange={(e) => setDisablePassword(e.target.value)}
               />
@@ -1507,6 +1536,7 @@ export function DeviceGuard() {
 
       <OwnerFaceEnrollModal
         open={enroll5Open}
+        guardConfigured={Boolean(guard.data?.configured)}
         onClose={() => setEnroll5Open(false)}
         onCompleted={(info) => {
           setFeedback({

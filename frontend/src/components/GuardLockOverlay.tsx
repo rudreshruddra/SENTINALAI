@@ -425,6 +425,11 @@ export function GuardLockOverlay({
         stopAlarm()
         setAlarmOn(false)
         setAttempts(0)
+        if (data.result === 'owner') {
+          sessionStorage.setItem('zolguard_session_pin', entered)
+        } else {
+          sessionStorage.removeItem('zolguard_session_pin')
+        }
         onUnlocked({
           actor: data.actor ?? 'Owner',
           result: data.result,
