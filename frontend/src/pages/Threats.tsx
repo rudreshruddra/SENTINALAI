@@ -178,7 +178,7 @@ export function Threats() {
       if (payload.type === 'security_alert') {
         void client.invalidateQueries({ queryKey: ['alerts'] })
         if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-          new Notification(payload.title ?? 'SentinelAI alert', { body: payload.description })
+          new Notification(payload.title ?? 'ZolGuard alert', { body: payload.description })
         }
       }
     },

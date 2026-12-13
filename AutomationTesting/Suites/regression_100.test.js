@@ -107,10 +107,10 @@ describe('Suite E: Regression Testing (REG-001 to REG-100)', function () {
     ['AndroidManifest declares VIBRATE permission', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/android/app/src/main/AndroidManifest.xml'), 'utf8')).to.include('VIBRATE')],
     ['AndroidManifest wires network_security_config', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/android/app/src/main/AndroidManifest.xml'), 'utf8')).to.include('network_security_config')],
     ['network_security_config.xml enforces HTTPS base-config', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/android/app/src/main/res/xml/network_security_config.xml'), 'utf8')).to.include('cleartextTrafficPermitted="false"')],
-    ['build.gradle sets applicationId com.praneethpw.sentinelai', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/android/app/build.gradle'), 'utf8')).to.include('com.praneethpw.sentinelai')],
+    ['build.gradle sets applicationId com.rudresh.sentinelai', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/android/app/build.gradle'), 'utf8')).to.include('com.rudresh.sentinelai')],
     ['build.gradle configures signingConfigs.release via env vars', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/android/app/build.gradle'), 'utf8')).to.include('ANDROID_KEYSTORE_PATH')],
-    ['capacitor.config.ts sets appName SentinelAI', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/capacitor.config.ts'), 'utf8')).to.include('SentinelAI')],
-    ['MainActivity.java extends BridgeActivity', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/android/app/src/main/java/com/praneethpw/sentinelai/MainActivity.java'), 'utf8')).to.include('BridgeActivity')],
+    ['capacitor.config.ts sets appName ZolGuard', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/capacitor.config.ts'), 'utf8')).to.include('ZolGuard')],
+    ['MainActivity.java extends BridgeActivity', () => expect(fs.readFileSync(path.join(repoRoot, 'frontend/android/app/src/main/java/com/rudresh/sentinelai/MainActivity.java'), 'utf8')).to.include('BridgeActivity')],
     ['Play Store listing doc exists', () => expect(fs.existsSync(path.join(repoRoot, 'docs/google-play/STORE_LISTING.md'))).to.equal(true)],
     ['Play Store Data Safety checklist exists', () => expect(fs.existsSync(path.join(repoRoot, 'docs/google-play/DATA_SAFETY_AND_CHECKLIST.md'))).to.equal(true)],
   ]

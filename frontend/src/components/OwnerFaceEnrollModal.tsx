@@ -115,7 +115,7 @@ export function OwnerFaceEnrollModal({
       if (isNewDeviceOtpRequiredError(err)) {
         setTrustModalOpen(true)
       } else {
-        setError(apiError(err, 'Could not save 5-angle Owner profile. Ensure live movement and retry step 5.'))
+        setError(apiError(err, 'Could not save 5-angle Primary Biometric Profile. Ensure live movement and retry step 5.'))
       }
     } finally {
       setBusy(false)
@@ -131,7 +131,7 @@ export function OwnerFaceEnrollModal({
         <div className="flex items-start justify-between gap-2">
           <div>
             <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-cyan">
-              <ShieldCheck size={15} /> High-Security 5-Angle Owner Scan
+              <ShieldCheck size={15} /> High-Security 5-Angle Biometric Enrollment
             </p>
             <h3 className="mt-1 text-lg font-semibold text-white">{current.title}</h3>
             <p className="text-xs text-slate-300">{current.prompt}</p>

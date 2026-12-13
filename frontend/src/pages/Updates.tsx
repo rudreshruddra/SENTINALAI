@@ -8,18 +8,18 @@ import { formatLocalDateTime } from '../lib/time'
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
   {
     tag: 'NEW',
-    title: 'Google Account Picker Sign-In, Country Phone Checkup, Hardware Fingerprint Lock & 5-Angle Anti-Spoof Owner Profile',
-    detail: 'Sign in directly with Continue with Google, Phone + Country Code SMS/OTP, or Passwordless "Try Another Way" options; unlock with your real hardware Fingerprint sensor (Android KeyStore / Windows Hello); enroll a 5-Angle + Live Motion Anti-Spoof Owner Face Profile; and teach SentinelAI lighting/angles anytime with "It\'s Me" on Unknown Person folders.',
+    title: 'Google Account Picker Sign-In, Country Phone Checkup, Hardware Fingerprint Lock & 5-Angle Biometric Profile',
+    detail: 'Sign in directly with Continue with Google, Phone + Country Code SMS/OTP, or Passwordless "Try Another Way" options; unlock with your real hardware Fingerprint sensor (Android KeyStore / Windows Hello); enroll a 5-Angle + Live Motion Anti-Spoof Biometric Profile; and teach ZolGuard lighting/angles anytime with "It\'s Me" on Subject Vault folders.',
   },
   {
     tag: 'IMPROVED',
     title: 'High-Precision Face Recognition (Full & Half Face), Front/Back Camera Switch & Geotag Stamped Threat Photos',
-    detail: 'Upgraded camera resolution to 960x720 with auto-exposure warmup, upright sensor rotation normalization, mirror/angle/half-face tolerance so the Owner does not get false-flagged, added Front/Back/Both camera switching across Face Capture, Settings, Evidence & 24/7 Device Guard, and stamped GPS lat/lon + timestamp + Unknown User/app/device geotag details directly onto captured threat photos.',
+    detail: 'Upgraded camera resolution to 960x720 with auto-exposure warmup, upright sensor rotation normalization, mirror/angle/half-face tolerance so the Primary Holder is never false-flagged, added Front/Back/Both camera switching across Biometric Capture, Settings, Evidence & 24/7 Device Guard, and stamped GPS lat/lon + timestamp + Subject ID/app/device geotag details directly onto captured photos.',
   },
   {
     tag: 'NEW',
     title: 'Post-Login Email & Phone Number Verification Gate (All Accounts)',
-    detail: 'Even already-existing accounts are now asked right after logging in to verify and link both their Official Email (6-digit OTP) and Phone Number (Firebase SMS OTP or Email-Linked OTP) before entering the workspace, and live camera detection starts strictly after Owner setup is completed.',
+    detail: 'Even already-existing accounts are now asked right after logging in to verify and link both their Official Email (6-digit OTP) and Phone Number (SMS OTP or Email-Linked OTP) before entering the workspace, and live camera detection starts strictly after Primary Holder setup is completed.',
   },
   {
     tag: 'NEW',
@@ -28,18 +28,18 @@ const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; det
   },
   {
     tag: 'NEW',
-    title: 'Unknown Persons Folders (Unknown User 1..N) + Face Memory & Day Search',
-    detail: 'Every distinct unknown face automatically gets its own folder (Unknown User 1, 2, …). If the same person returns minutes or days later — even after someone else appeared in between — their photos and non-owner screen videos are saved in that exact same folder, grouped day-wise with separate Photos & Videos tabs and a Date/Time Search Bar.',
+    title: 'Subject Vault Folders (Subject 1..N) + Face Memory & Day Search',
+    detail: 'Every distinct unrecognized face automatically gets its own vault folder (Subject 1, 2, …). If the same person returns minutes or days later — even after someone else appeared in between — their photos and unauthorized screen videos are archived in that exact same folder, grouped day-wise with separate Photos & Videos tabs and a Date/Time Search Bar.',
   },
   {
     tag: 'NEW',
-    title: 'Continuous 1-Minute Non-Owner Live Monitoring + Screen Recording',
-    detail: 'Checks the front camera every ~45–60s whenever the phone is unlocked (inside SentinelAI or across any app), logs every non-owner sighting continuously, and records screen activity video ONLY for non-owners (never for the Owner or granted guests). Every Owner setting stays ON permanently until you disable it.',
+    title: 'Continuous 1-Minute Unauthorized Live Monitoring + Screen Recording',
+    detail: 'Checks the front camera every ~45–60s whenever the phone is unlocked (inside ZolGuard or across any app), logs every unrecognized sighting continuously, and records screen activity video ONLY for unauthorized subjects (never for the Primary Holder or granted guests). Security settings stay locked ON until disabled with Primary authentication.',
   },
   {
     tag: 'FIXED',
-    title: 'Quick Hand-Off Owner PIN Protection & Real Device Share Menu',
-    detail: 'Ending Quick Hand-Off or opening protected Owner tabs now strictly requires the Owner PIN first, and Share App Link opens your phone’s real Android Share Sheet (WhatsApp, Telegram, Gmail, Messages, etc.).',
+    title: 'Temporary Guest Pass Master PIN Protection & Real Device Share Menu',
+    detail: 'Revoking a Temporary Guest Pass or opening protected Primary Holder tabs now strictly requires the Master Security PIN first, and Share App Link opens your phone’s real Android Share Sheet (WhatsApp, Telegram, Gmail, Messages, etc.).',
   },
   {
     tag: 'NEW',
@@ -48,8 +48,8 @@ const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; det
   },
   {
     tag: 'NEW',
-    title: '24/7 Live Device Monitor & Silent Owner-PIN Face Check',
-    detail: 'Monitors which apps are opened across your phone even when SentinelAI is closed, and silently verifies the user’s face even if someone knows both your phone password and SentinelAI Owner PIN — saving non-owner photos + GPS to Evidence & Map and raising a Critical Threat alert.',
+    title: '24/7 Live Device Monitor & Silent Master-PIN Face Check',
+    detail: 'Monitors which apps are opened across your phone even when ZolGuard is closed, and silently verifies the user’s face even if someone knows both your phone password and Master Security PIN — saving unauthorized photos + GPS to Evidence & Map and raising a Critical Threat alert.',
   },
   {
     tag: 'NEW',
@@ -63,18 +63,18 @@ const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; det
   },
   {
     tag: 'NEW',
-    title: 'Owner PIN Lock When Reopening from Recents',
-    detail: 'Switching apps or sliding SentinelAI to Recents automatically re-locks the app so reopening always requires your Owner PIN.',
+    title: 'Master PIN Lock When Reopening from Recents',
+    detail: 'Switching apps or sliding ZolGuard to Recents automatically re-locks the app so reopening always requires your Master Security PIN.',
   },
   {
     tag: 'NEW',
     title: 'Automatic Live GPS Capture on Intruder Detection',
-    detail: 'Whenever a non-owner fails PIN or face verification, SentinelAI automatically captures and saves their live GPS coordinates on the map.',
+    detail: 'Whenever an unauthorized person fails PIN or biometric verification, ZolGuard automatically captures and saves their live GPS coordinates on the map.',
   },
   {
     tag: 'NEW',
     title: '24/7 Always-On Background Protection (Android)',
-    detail: 'Keeps monitoring device security and live GPS even when the SentinelAI app is closed, and auto-resumes after phone restart.',
+    detail: 'Keeps monitoring device security and live GPS even when the ZolGuard app is closed, and auto-resumes after phone restart.',
   },
   {
     tag: 'IMPROVED',
@@ -144,9 +144,9 @@ export function Updates() {
   const handleCheck = async () => {
     const res = await apkInfo.refetch()
     if (res.data?.available && res.data.version_ts > installedBuildTs + 180) {
-      setCheckedMsg(`New update available: ${res.data.version_name || 'SentinelAI Android'} (${(res.data.size_bytes / 1_000_000).toFixed(2)} MB). Download and install the APK to update.`)
+      setCheckedMsg(`New update available: ${res.data.version_name || 'ZolGuard Android'} (${(res.data.size_bytes / 1_000_000).toFixed(2)} MB). Download and install the APK to update.`)
     } else if (res.data?.available) {
-      setCheckedMsg('Your installed SentinelAI build matches the latest release.')
+      setCheckedMsg('Your installed ZolGuard build matches the latest release.')
     } else {
       setCheckedMsg('Cloud release is currently building on GitHub Actions. Check again in 1–2 minutes.')
     }
@@ -163,8 +163,8 @@ export function Updates() {
   }
 
   const handleNativeShare = async () => {
-    const text = `Download SentinelAI 24/7 Intelligent Device Security for Android (latest updated APK): ${shareUrl}`
-    const mode = await shareNativeAppLink('SentinelAI Android App (Latest APK)', text, shareUrl)
+    const text = `Download ZolGuard 24/7 Intelligent Device Security for Android (latest updated APK): ${shareUrl}`
+    const mode = await shareNativeAppLink('ZolGuard Android App (Latest APK)', text, shareUrl)
     if (mode === 'clipboard') {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2500)
@@ -183,7 +183,7 @@ export function Updates() {
           </div>
           <h1 className="mt-1 text-2xl font-bold text-white">Software &amp; App Updates</h1>
           <p className="mt-1 text-sm text-slate-400">
-            OS-style update center for your SentinelAI web workspace, Android mobile app, and shareable APK installer.
+            OS-style update center for your ZolGuard web workspace, Android mobile app, and shareable APK installer.
           </p>
         </div>
         <button
@@ -210,7 +210,7 @@ export function Updates() {
             <div>
               <p className="text-xs uppercase tracking-wider text-slate-400">Current Device</p>
               <h2 className="text-base font-semibold text-white">
-                {isAndroid ? 'SentinelAI Android App' : 'Desktop / Web Workspace'}
+                {isAndroid ? 'ZolGuard Android App' : 'Desktop / Web Workspace'}
               </h2>
             </div>
           </div>
@@ -221,7 +221,7 @@ export function Updates() {
                 <div>
                   <p className="font-semibold">Web Dashboard is always up to date</p>
                   <p className="mt-1 text-xs text-slate-400">
-                    Your browser automatically loads the latest SentinelAI cloud version on every deploy.
+                    Your browser automatically loads the latest ZolGuard cloud version on every deploy.
                   </p>
                 </div>
               </div>
@@ -315,7 +315,7 @@ export function Updates() {
               rel="noreferrer"
               className="inline-flex items-center gap-2 rounded-lg bg-cyan px-3.5 py-2 text-xs font-semibold text-ink hover:opacity-90"
             >
-              <Download size={14} /> Download Latest SentinelAI.apk
+              <Download size={14} /> Download Latest ZolGuard.apk
             </a>
           </div>
         </div>
@@ -326,10 +326,10 @@ export function Updates() {
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-cyan">WHAT&apos;S NEW IN THIS UPDATE</p>
           <h2 className="mt-1 text-base font-semibold text-white">
-            Latest Updates Included in {apkInfo.data?.version_name || 'SentinelAI Latest'}
+            Latest Updates Included in {apkInfo.data?.version_name || 'ZolGuard Latest'}
           </h2>
           <p className="mt-1 text-xs text-slate-400">
-            Plain-English summary of every feature, security upgrade, and bug fix included in the latest SentinelAI release.
+            Plain-English summary of every feature, security upgrade, and bug fix included in the latest ZolGuard release.
           </p>
         </div>
 
@@ -377,7 +377,7 @@ export function Updates() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <p className="text-xs font-semibold uppercase tracking-widest text-lime">SHARE WITH OTHERS</p>
-            <h2 className="mt-1 text-base font-semibold text-white">Share Latest SentinelAI Android APK</h2>
+            <h2 className="mt-1 text-base font-semibold text-white">Share Latest ZolGuard Android APK</h2>
             <p className="mt-1 text-xs text-slate-400">
               Send this permanent link to family, friends, or your other Android phones. It always downloads the newest 24/7 cloud APK — works anywhere on 4G/5G/Wi-Fi without USB or a laptop.
             </p>

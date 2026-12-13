@@ -213,13 +213,11 @@ export function UnknownPersons() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-sm font-semibold text-cyan">FACE MEMORY &amp; INTRUDER VAULT</p>
-          <h1 className="mt-1 text-3xl font-semibold">Unknown Persons Folders</h1>
+          <p className="text-sm font-semibold text-cyan">BIOMETRIC MEMORY &amp; EVIDENCE VAULT</p>
+          <h1 className="mt-1 text-3xl font-semibold">Subject Folders Vault</h1>
           <p className="mt-2 text-sm text-slate-400">
-            Every distinct unknown face automatically gets a separate folder (<strong>Unknown User 1</strong>,{' '}
-            <strong>Unknown User 2</strong>, …). If the same face returns minutes or days later — even after other
-            people appeared in between — it is automatically grouped into that exact person’s folder with separate{' '}
-            <strong>Photos</strong> &amp; <strong>Videos</strong>.
+            Every distinct unrecognized face automatically receives an isolated vault folder (<strong>Subject 1</strong>,{' '}
+            <strong>Subject 2</strong>, …). If the same individual returns later, their captured snapshots and screen activity videos are grouped cleanly by date inside their dedicated folder.
           </p>
         </div>
         <div className="flex flex-wrap gap-2 text-xs">
@@ -251,10 +249,9 @@ export function UnknownPersons() {
       {folders.length === 0 ? (
         <div className="glass rounded-xl p-10 text-center text-slate-400">
           <UserX size={36} className="mx-auto text-slate-500" />
-          <p className="mt-3 text-base font-medium text-white">No unknown-person folders yet</p>
+          <p className="mt-3 text-base font-medium text-white">Subject vault is currently clear</p>
           <p className="mt-1 text-xs">
-            Enroll your Owner Face in Device Guard and turn on Live App &amp; Face Monitor. Whenever an unauthorised
-            face uses your phone, SentinelAI automatically creates <strong>Unknown User 1, 2, …</strong> folders here.
+            Enroll your Primary Biometric Profile in Device Guard and enable Live App &amp; Face Monitor. Whenever an unauthorized face operates your device, ZolGuard automatically archives organized subject folders here.
           </p>
         </div>
       ) : (
@@ -337,9 +334,9 @@ export function UnknownPersons() {
                           <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
-                              onClick={() => void guardedRun("Confirm Fingerprint to mark as Owner & learn angle", () => markSafeOwner.mutate(folder.id))}
+                              onClick={() => void guardedRun("Verify Biometrics to confirm Primary Holder identity & learn lighting angle", () => markSafeOwner.mutate(folder.id))}
                               className="inline-flex items-center gap-1 rounded border border-lime/40 bg-lime/10 px-1.5 py-0.5 text-[10px] font-semibold text-lime hover:bg-lime/20"
-                              title="It's me (Owner) — teach this lighting/angle to my profile and clear folder"
+                              title="Verify as Primary Holder — teach this lighting/angle to your profile and remove subject folder"
                             >
                               <ShieldCheck size={11} /> It&apos;s Me
                             </button>
@@ -356,7 +353,7 @@ export function UnknownPersons() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => void guardedRun("Confirm Fingerprint to delete Unknown User folder", () => deleteFolder.mutate(folder.id))}
+                              onClick={() => void guardedRun("Verify Biometrics to permanently delete subject folder", () => deleteFolder.mutate(folder.id))}
                               className="rounded p-1 text-slate-400 hover:bg-coral/15 hover:text-coral"
                               title="Delete folder"
                             >
@@ -388,12 +385,12 @@ export function UnknownPersons() {
         </div>
       )}
 
-      {/* Search by Day, Time, App, or Unknown User */}
+      {/* Search by Day, Time, App, or Subject */}
       {folders.length > 0 && (
         <IssueSearchBar
           value={searchFilter}
           onChange={setSearchFilter}
-          placeholder="Search folder (e.g. Unknown User 1), app opened (WhatsApp), date, or time..."
+          placeholder="Search subject folder, app opened (WhatsApp), date, or time..."
           totalCount={totalAllItems}
           filteredCount={totalMatchingItems}
         />
@@ -479,7 +476,7 @@ export function UnknownPersons() {
                 {showVideos && (
                   <div className="space-y-2.5 pt-2">
                     <h3 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-lime">
-                      <Video size={14} /> Non-Owner Screen &amp; Activity Videos ({day.videos.length})
+                      <Video size={14} /> Unauthorized Screen &amp; Activity Videos ({day.videos.length})
                     </h3>
                     <div className="grid gap-3 sm:grid-cols-2">
                       {day.videos.map((item) => (

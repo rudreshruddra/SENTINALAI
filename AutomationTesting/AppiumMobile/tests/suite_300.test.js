@@ -1,8 +1,8 @@
-﻿const fs = require('fs')
+const fs = require('fs')
 const path = require('path')
 const { expect } = require('chai')
 
-const APP_PKG = 'com.praneethpw.sentinelai'
+const APP_PKG = 'com.rudresh.sentinelai'
 const REPO_ROOT = path.resolve(__dirname, '..', '..', '..')
 const ANDROID_DIR = path.join(REPO_ROOT, 'frontend', 'android')
 const MANIFEST_PATH = path.join(ANDROID_DIR, 'app', 'src', 'main', 'AndroidManifest.xml')
@@ -75,8 +75,8 @@ describe('SentinelAI Appium Android WebView E2E Suite (250 Tests)', function () 
   // =========================================================================
   describe('Application Launch', function () {
     const launchCases = [
-      ['MOB-001', 'Verify SentinelAI APK is installed on Android device', () => expect(snap.installed).to.equal(true)],
-      ['MOB-002', 'Verify active foreground package matches com.praneethpw.sentinelai', () => expect(snap.pkg).to.equal(APP_PKG)],
+      ['MOB-001', 'Verify ZolGuard APK is installed on Android device', () => expect(snap.installed).to.equal(true)],
+      ['MOB-002', 'Verify active foreground package matches com.rudresh.sentinelai', () => expect(snap.pkg).to.equal(APP_PKG)],
       ['MOB-003', 'Verify MainActivity is launched as primary activity', () => expect(snap.activity).to.include('MainActivity')],
       ['MOB-004', 'Verify application state is RUNNING_IN_FOREGROUND (4)', () => expect(snap.appState).to.equal(4)],
       ['MOB-005', 'Verify native UI hierarchy is non-empty after launch', () => expect(snap.pageSource.length).to.be.greaterThan(100)],
@@ -91,7 +91,7 @@ describe('SentinelAI Appium Android WebView E2E Suite (250 Tests)', function () 
       ['MOB-014', 'Verify AndroidManifest declares MainActivity launcher intent', () => expect(manifestXml).to.include('android.intent.action.MAIN')],
       ['MOB-015', 'Verify AndroidManifest declares LAUNCHER category', () => expect(manifestXml).to.include('android.intent.category.LAUNCHER')],
       ['MOB-016', 'Verify AndroidManifest sets exported=true on MainActivity', () => expect(manifestXml).to.include('android:exported="true"')],
-      ['MOB-017', 'Verify build.gradle defines applicationId com.praneethpw.sentinelai', () => expect(buildGradle).to.include(APP_PKG)],
+      ['MOB-017', 'Verify build.gradle defines applicationId com.rudresh.sentinelai', () => expect(buildGradle).to.include(APP_PKG)],
       ['MOB-018', 'Verify build.gradle configures versionCode >= 1', () => expect(buildGradle).to.match(/versionCode\s*=?\s*.*\d+/)],
       ['MOB-019', 'Verify build.gradle configures versionName semantic string', () => expect(buildGradle).to.match(/versionName\s*=?\s*.*"[^"]+"/)],
       ['MOB-020', 'Verify live Appium session responds to getCurrentPackage check', async () => {
@@ -112,12 +112,12 @@ describe('SentinelAI Appium Android WebView E2E Suite (250 Tests)', function () 
       ['MOB-021', 'Verify NATIVE_APP context is available in Appium contexts', () => expect(snap.contexts).to.include('NATIVE_APP')],
       ['MOB-022', 'Verify Android WebView widget is present in native hierarchy', () => expect(snap.pageSource).to.include('WebView')],
       ['MOB-023', 'Verify Capacitor BridgeActivity hosts WebView container', () => expect(snap.pageSource).to.include('android.webkit.WebView')],
-      ['MOB-024', 'Verify capacitor.config.json defines appId com.praneethpw.sentinelai', () => expect(capConfig.appId).to.equal(APP_PKG)],
-      ['MOB-025', 'Verify capacitor.config.json defines appName SentinelAI', () => expect(capConfig.appName).to.equal('SentinelAI')],
+      ['MOB-024', 'Verify capacitor.config.json defines appId com.rudresh.sentinelai', () => expect(capConfig.appId).to.equal(APP_PKG)],
+      ['MOB-025', 'Verify capacitor.config.json defines appName ZolGuard', () => expect(capConfig.appName).to.equal('ZolGuard')],
       ['MOB-026', 'Verify capacitor.config.json configures https androidScheme', () => expect(capConfig.server?.androidScheme || 'https').to.equal('https')],
       ['MOB-027', 'Verify bundled public/index.html exists in Android assets', () => expect(indexHtml.length).to.be.greaterThan(100)],
       ['MOB-028', 'Verify bundled index.html contains React mount root div', () => expect(indexHtml).to.include('id="root"')],
-      ['MOB-029', 'Verify bundled index.html sets SentinelAI page title', () => expect(indexHtml).to.include('SentinelAI')],
+      ['MOB-029', 'Verify bundled index.html sets ZolGuard page title', () => expect(indexHtml).to.include('ZolGuard')],
       ['MOB-030', 'Verify bundled index.html includes mobile viewport meta tag', () => expect(indexHtml).to.include('viewport')],
       ['MOB-031', 'Verify bundled index.html loads compiled module script', () => expect(indexHtml).to.include('type="module"')],
       ['MOB-032', 'Verify bundled index.html links compiled stylesheet', () => expect(indexHtml).to.include('stylesheet')],
@@ -366,8 +366,8 @@ describe('SentinelAI Appium Android WebView E2E Suite (250 Tests)', function () 
     })
 
     const backCases = [
-      ['MOB-186', 'Hardware back button does not crash SentinelAI', () => expect(postBackState).to.be.at.least(3)],
-      ['MOB-187', 'App cleanly resumes to com.praneethpw.sentinelai after back press', () => expect(postBackPkg).to.equal(APP_PKG)],
+      ['MOB-186', 'Hardware back button does not crash ZolGuard', () => expect(postBackState).to.be.at.least(3)],
+      ['MOB-187', 'App cleanly resumes to com.rudresh.sentinelai after back press', () => expect(postBackPkg).to.equal(APP_PKG)],
       ['MOB-188', 'App state returns to RUNNING_IN_FOREGROUND (4) after resume', () => expect(postBackState).to.equal(4)],
       ['MOB-189', 'Router history navigation is bundled for in-app back transitions', () => expect(bundledJs).to.include('navigate')],
       ['MOB-190', 'Modal dialogs expose close/cancel action for back dismissal', () => expect(bundledJs).to.include('Cancel')],
@@ -473,7 +473,7 @@ describe('SentinelAI Appium Android WebView E2E Suite (250 Tests)', function () 
 
     const lifeCases = [
       ['MOB-231', 'App survives backgrounding for 2 seconds without termination', () => expect(resumedState).to.equal(4)],
-      ['MOB-232', 'App restores com.praneethpw.sentinelai to foreground on resume', () => expect(resumedPkg).to.equal(APP_PKG)],
+      ['MOB-232', 'App restores com.rudresh.sentinelai to foreground on resume', () => expect(resumedPkg).to.equal(APP_PKG)],
       ['MOB-233', 'MainActivity is preserved across background/foreground cycle', () => expect(resumedAct).to.include('MainActivity')],
       ['MOB-234', 'Appium session remains responsive after lifecycle transition', async () => {
         expect(await driver.isAppInstalled(APP_PKG)).to.equal(true)

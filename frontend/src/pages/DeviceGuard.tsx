@@ -174,7 +174,7 @@ export function DeviceGuard() {
 
   const toggleNonOwnerScreenRecording = async (enable: boolean) => {
     if (!enable) {
-      const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to turn OFF non-owner screen recording')
+      const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Verify Biometrics to disable unauthorized screen recording')
       if (!dual.allowed) {
         setFeedback({ kind: 'err', text: dual.error || 'Fingerprint required to disable Screen Recording.' })
         return
@@ -186,7 +186,7 @@ export function DeviceGuard() {
         if (!granted) {
           setFeedback({
             kind: 'err',
-            text: 'Tap "Start now" on the Android Screen Recording pop-up to authorize non-owner screen video capture.',
+            text: 'Tap "Start now" on the Android Screen Recording pop-up to authorize unauthorized-session video capture.',
           })
           return
         }
@@ -234,17 +234,17 @@ export function DeviceGuard() {
 
   const setPinMutation = useMutation({
     mutationFn: async () => {
-      const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to change Owner PIN')
+      const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Verify Biometrics to modify Master Security PIN')
       if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
       return api.post('/guard/pin', { password: pinPassword, pin: ownerPin })
     },
     onSuccess: () => {
       setPinPassword('')
       setOwnerPin('')
-      setFeedback({ kind: 'ok', text: 'Owner PIN saved. You can now arm Device Guard.' })
+      setFeedback({ kind: 'ok', text: 'Master Security PIN saved. You can now arm Device Guard.' })
       void client.invalidateQueries({ queryKey: ['guard'] })
     },
-    onError: (err) => setFeedback({ kind: 'err', text: err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save owner PIN.') }),
+    onError: (err) => setFeedback({ kind: 'err', text: err instanceof Error && !('response' in err) ? err.message : apiError(err, 'Could not save Master Security PIN.') }),
   })
 
   const setDuressMutation = useMutation({
@@ -260,7 +260,7 @@ export function DeviceGuard() {
 
   const uploadOwnerFace = useMutation({
     mutationFn: async (file: File) => {
-      const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to update Owner Face Identity')
+      const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Verify Biometrics to update Primary Biometric Identity')
       if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
       const fd = new FormData()
       fd.append('file', file)
@@ -662,10 +662,10 @@ export function DeviceGuard() {
         <section className="glass rounded-xl p-5">
           <div className="flex items-center gap-2">
             <KeyRound className="text-cyan" size={19} />
-            <h2 className="font-semibold">{draft.configured ? 'Change Owner PIN' : 'Step 1: Set Owner PIN'}</h2>
+            <h2 className="font-semibold">{draft.configured ? 'Update Master Security PIN' : 'Step 1: Set Master Security PIN'}</h2>
           </div>
           <p className="mt-1.5 text-xs leading-5 text-slate-400">
-            Your 4–8 digit owner PIN unlocks the device and silences the intruder alarm. Your account password is required to change it.
+            Your 4–8 digit Master Security PIN unlocks this device and silences the intruder alarm. Your account password is required to modify it.
           </p>
           <div className="mt-4 space-y-3">
             <input
@@ -677,7 +677,7 @@ export function DeviceGuard() {
             <input
               inputMode="numeric"
               maxLength={8}
-              placeholder="New owner PIN (4–8 digits)"
+              placeholder="New Master PIN (4–8 digits)"
               value={ownerPin}
               onChange={(e) => setOwnerPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
             />
@@ -687,12 +687,12 @@ export function DeviceGuard() {
               onClick={() => setPinMutation.mutate()}
               className="rounded-md bg-cyan px-4 py-2 text-sm font-semibold text-ink disabled:opacity-50"
             >
-              {setPinMutation.isPending ? 'Saving...' : draft.configured ? 'Update Owner PIN' : 'Save Owner PIN'}
+              {setPinMutation.isPending ? 'Saving...' : draft.configured ? 'Update Master PIN' : 'Save Master PIN'}
             </button>
 
             <div className="mt-4 border-t border-white/10 pt-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-300">OWNER / ADMIN FACE IDENTITY</p>
+                <p className="text-xs font-semibold text-slate-300">PRIMARY BIOMETRIC IDENTITY</p>
                 <span className="rounded-full border border-lime/35 bg-lime/10 px-2 py-0.5 text-[10px] font-semibold text-lime">
                   {guard.data?.enrolled_angles_count || 0} / 8 angles
                 </span>
@@ -704,16 +704,16 @@ export function DeviceGuard() {
                 <button
                   type="button"
                   onClick={async () => {
-                    const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Confirm Fingerprint to re-scan Owner Face Identity')
+                    const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Verify Biometrics to re-scan Primary Biometric Identity')
                     if (!dual.allowed) {
-                      setFeedback({ kind: 'err', text: dual.error || 'Fingerprint required.' })
+                      setFeedback({ kind: 'err', text: dual.error || 'Biometric confirmation required.' })
                       return
                     }
                     setEnroll5Open(true)
                   }}
                   className="inline-flex items-center gap-1.5 rounded-md bg-cyan px-3.5 py-2 text-xs font-bold text-ink"
                 >
-                  <ShieldCheck size={14} /> Launch 5-Angle High-Security Owner Scan
+                  <ShieldCheck size={14} /> Launch 5-Angle Primary Biometric Scan
                 </button>
               </div>
               <FaceCapture
@@ -865,9 +865,9 @@ export function DeviceGuard() {
 
             <label className="flex items-center justify-between gap-3 rounded-lg border border-lime/25 bg-lime/[.05] p-3 text-xs">
               <span>
-                <strong className="text-lime">Dual-Lock (Owner PIN + Live Fingerprint)</strong>
+                <strong className="text-lime">Dual-Lock (Master PIN + Live Fingerprint)</strong>
                 <small className="mt-0.5 block text-[11px] text-slate-400">
-                  Even if someone learns your Owner PIN, require your bound hardware Fingerprint before Owner unlock completes.
+                  Even if someone learns your Master Security PIN, require your bound hardware Fingerprint before Primary unlock completes.
                 </small>
               </span>
               <input
@@ -943,9 +943,9 @@ export function DeviceGuard() {
                 </div>
                 <label className="flex items-center justify-between gap-2 rounded-md border border-lime/25 bg-lime/5 px-2.5 py-2 text-xs text-slate-200">
                   <span>
-                    <strong className="text-lime">Auto-track live GPS on intruder / non-owner</strong>
+                    <strong className="text-lime">Auto-track live GPS on intruder / unauthorized access</strong>
                     <span className="block text-[11px] text-slate-400">
-                      Automatically captures &amp; updates live GPS whenever a non-owner fails PIN or face verification.
+                      Automatically captures &amp; updates live GPS whenever an unauthorized person fails PIN or biometric verification.
                     </span>
                   </span>
                   <input
@@ -994,10 +994,10 @@ export function DeviceGuard() {
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
-                Once configured, your rules stay permanently saved until you change them. On Android, SentinelAI runs a persistent Foreground Protection Service so monitoring &amp; live GPS continue even when the app is closed.
+                Once configured, your rules stay permanently saved until you change them. On Android, ZolGuard runs a persistent Foreground Protection Service so monitoring &amp; live GPS continue even when the app is closed.
               </p>
               <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
-                <span>Keep monitoring 24/7 even when SentinelAI app is closed</span>
+                <span>Keep monitoring 24/7 even when ZolGuard app is closed</span>
                 <input
                   type="checkbox"
                   className="h-4 w-4 shrink-0"
@@ -1018,7 +1018,7 @@ export function DeviceGuard() {
                 <span>
                   <strong className="text-cyan">Live Device Monitor (1-Min Face Check + Apps Used)</strong>
                   <span className="block text-[11px] text-slate-400">
-                    Continuously checks camera every ~45–60s when unlocked (both inside SentinelAI and across all apps) and automatically groups repeat intruders into Unknown User 1..N folders with geotag details.
+                    Continuously checks camera every ~45–60s when unlocked (both inside ZolGuard and across all apps) and automatically groups repeat unrecognized faces into Subject 1..N folders with geotag details.
                   </span>
                 </span>
                 <input
@@ -1050,9 +1050,9 @@ export function DeviceGuard() {
               </div>
               <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
                 <span>
-                  <strong className="text-amber-300">Non-Owner Screen Recording (Saved in Folder → Videos)</strong>
+                  <strong className="text-amber-300">Unauthorized Screen Recording (Saved in Subject Vault → Videos)</strong>
                   <span className="block text-[11px] text-slate-400">
-                    Records screen activity ONLY when a non-owner / non-accessed user is detected (never records the Owner or granted users). Stays ON permanently until you disable it.
+                    Records screen activity ONLY when an unauthorized user is detected (never records the Primary Holder or granted guests). Stays ON permanently until you disable it.
                   </span>
                 </span>
                 <input
@@ -1086,7 +1086,7 @@ export function DeviceGuard() {
                   onClick={() => void requestAndroidBatteryExemption()}
                   className="w-full rounded-md border border-lime/40 bg-lime/15 px-3 py-2 text-xs font-semibold text-lime hover:bg-lime/25"
                 >
-                  Allow Unrestricted Battery (Prevents Android from closing SentinelAI)
+                  Allow Unrestricted Battery (Prevents Android from closing ZolGuard)
                 </button>
               )}
             </div>
@@ -1112,14 +1112,14 @@ export function DeviceGuard() {
         </section>
       </div>
 
-      {/* Authorised People (Access Grants) */}
+      {/* Authorized Guests (Access Grants) */}
       <section className="glass rounded-xl p-5">
         <div className="flex items-center gap-2">
           <UserCheck className="text-cyan" size={19} />
-          <h2 className="font-semibold">Authorised People (Device Access Grants)</h2>
+          <h2 className="font-semibold">Authorized Guests (Device Access Grants)</h2>
         </div>
         <p className="mt-1 text-xs text-slate-400">
-          Assign a live face and personal PIN to anyone allowed to use your device. When they unlock, SentinelAI captures their face and logs every screen they open.
+          Assign a live face and personal PIN to anyone permitted to use your device. When they unlock, ZolGuard captures their face and logs every screen they open.
         </p>
 
         {safetyCircle.data && safetyCircle.data.length > 0 && (
@@ -1511,7 +1511,7 @@ export function DeviceGuard() {
         onCompleted={(info) => {
           setFeedback({
             kind: 'ok',
-            text: `Saved ${info.enrolled_angles_count} Owner face angles with live motion anti-spoof verification.`,
+            text: `Saved ${info.enrolled_angles_count} Primary Biometric angles with live motion anti-spoof verification.`,
           })
           void client.invalidateQueries({ queryKey: ['guard'] })
           void client.invalidateQueries({ queryKey: ['me'] })
@@ -1521,7 +1521,7 @@ export function DeviceGuard() {
       <TrustDeviceOtpModal
         open={trustModalOpen}
         onClose={() => setTrustModalOpen(false)}
-        onTrusted={() => setFeedback({ kind: 'ok', text: 'Device verified via Email OTP! Retry your Owner face or profile update now.' })}
+        onTrusted={() => setFeedback({ kind: 'ok', text: 'Device verified via Email OTP! Retry your biometric or profile update now.' })}
       />
 
       {/* Evidence Preview Modal */}

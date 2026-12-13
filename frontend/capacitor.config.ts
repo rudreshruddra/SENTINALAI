@@ -3,8 +3,8 @@ import type { CapacitorConfig } from '@capacitor/cli'
 const serverUrl = process.env.CAP_SERVER_URL?.trim()
 
 const config: CapacitorConfig = {
-  appId: 'com.praneethpw.sentinelai',
-  appName: 'SentinelAI',
+  appId: 'com.rudresh.sentinelai',
+  appName: 'ZolGuard',
   webDir: 'dist',
   server: serverUrl
     ? { url: serverUrl, cleartext: serverUrl.startsWith('http://') }

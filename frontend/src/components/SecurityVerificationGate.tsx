@@ -166,7 +166,7 @@ export function SecurityVerificationGate({
         <div>
           <h1 className="text-2xl font-bold text-white">Confirm Email &amp; Phone Verification</h1>
           <p className="mt-1.5 text-sm leading-6 text-slate-400">
-            Every SentinelAI account (including existing accounts) must link and verify both an{' '}
+            Every ZolGuard account (including existing accounts) must link and verify both an{' '}
             <strong className="text-slate-200">official email</strong> and a{' '}
             <strong className="text-slate-200">mobile number</strong> before opening the security workspace.
           </p>

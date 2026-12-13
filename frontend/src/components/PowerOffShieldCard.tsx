@@ -82,8 +82,8 @@ export function PowerOffShieldCard({ guardEnabled }: { guardEnabled: boolean }) 
       }
       const { data } = await api.post<{ incident_id: number; recorded_at: string }>('/guard/power-event', {
         event_type: 'test_shutdown',
-        actor: 'Owner test check',
-        device_label: navigator.platform || 'SentinelAI Device',
+        actor: 'Primary Holder diagnostic check',
+        device_label: navigator.platform || 'ZolGuard Device',
         latitude,
         longitude,
       })
@@ -197,7 +197,7 @@ export function PowerOffShieldCard({ guardEnabled }: { guardEnabled: boolean }) 
       <div className="flex items-center gap-2 rounded-lg bg-white/[.03] px-3 py-2 text-[11px] text-slate-400">
         <Smartphone size={14} className="shrink-0 text-cyan" />
         <span>
-          Android APK native <strong className="text-slate-200">PowerGuardReceiver</strong> is wired for <code className="text-slate-300">ACTION_SHUTDOWN</code> &amp; <code className="text-slate-300">BOOT_COMPLETED</code> so SentinelAI automatically enforces Guard Lock after any reboot.
+          Android APK native <strong className="text-slate-200">PowerGuardReceiver</strong> is wired for <code className="text-slate-300">ACTION_SHUTDOWN</code> &amp; <code className="text-slate-300">BOOT_COMPLETED</code> so ZolGuard automatically enforces Security Lock after any reboot.
         </span>
       </div>
     </section>

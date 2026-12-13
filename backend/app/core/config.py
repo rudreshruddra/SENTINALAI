@@ -10,7 +10,7 @@ PROJECT_DIR = BACKEND_DIR.parent
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=(str(PROJECT_DIR / ".env"), ".env"), extra="ignore")
 
-    app_name: str = "SentinelAI"
+    app_name: str = "ZolGuard"
     app_env: str = "development"
     postgres_url: str = Field(default=f"sqlite:///{BACKEND_DIR / 'sentinelai.db'}", validation_alias=AliasChoices("POSTGRES_URL", "DATABASE_URL"))
     jwt_secret: str = "development-only-change-me"

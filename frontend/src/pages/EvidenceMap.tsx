@@ -371,7 +371,7 @@ export function EvidenceMap() {
             ? 'png'
             : 'jpg'
       a.href = url
-      a.download = `sentinelai-evidence-${incident.id}.${ext}`
+      a.download = `zolguard-evidence-${incident.id}.${ext}`
       a.click()
       URL.revokeObjectURL(url)
     } catch {
@@ -511,7 +511,7 @@ export function EvidenceMap() {
             {osmEmbedUrl ? (
               <div className="overflow-hidden rounded-2xl border border-white/10 bg-black/50">
                 <iframe
-                  title="SentinelAI Live Security Map"
+                  title="ZolGuard Live Security Map"
                   src={osmEmbedUrl}
                   className="h-80 w-full border-0"
                   loading="lazy"

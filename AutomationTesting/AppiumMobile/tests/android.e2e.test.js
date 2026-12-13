@@ -1,9 +1,9 @@
 const { expect } = require('chai')
 
-describe('SentinelAI Android Appium E2E Suite', function () {
-  it('AND-001: Installs and launches com.praneethpw.sentinelai MainActivity', async function () {
+describe('ZolGuard Android Appium E2E Suite', function () {
+  it('AND-001: Installs and launches com.rudresh.sentinelai MainActivity', async function () {
     const pkg = await driver.getCurrentPackage()
-    expect(pkg).to.equal('com.praneethpw.sentinelai')
+    expect(pkg).to.equal('com.rudresh.sentinelai')
   })
 
   it('AND-002: WebView context is available and responsive', async function () {
@@ -16,6 +16,6 @@ describe('SentinelAI Android Appium E2E Suite', function () {
     expect(['PORTRAIT', 'LANDSCAPE']).to.include(orientation)
     await driver.background(2)
     const pkg = await driver.getCurrentPackage()
-    expect(pkg).to.equal('com.praneethpw.sentinelai')
+    expect(pkg).to.equal('com.rudresh.sentinelai')
   })
 })

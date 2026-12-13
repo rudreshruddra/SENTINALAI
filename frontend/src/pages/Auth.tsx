@@ -199,7 +199,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
       if (msg.includes('operation-not-allowed') || msg.includes('CONFIGURATION_NOT_FOUND')) {
         setErrorMsg('Google Sign-In is temporarily unavailable. Use Email/Password or Country Phone OTP.')
       } else if (msg.includes('disallowed_useragent') || msg.includes('popup-blocked')) {
-        setErrorMsg('Google blocked the in-app window here. Use Email/Password, Country Phone OTP, or open SentinelAI in Chrome.')
+        setErrorMsg('Google blocked the in-app window here. Use Email/Password, Country Phone OTP, or open ZolGuard in Chrome.')
       } else {
         setErrorMsg(cleanSmsError(err, msg))
       }
@@ -213,7 +213,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
     setInfo('')
     setBioBusy(true)
     try {
-      const res = await authenticateWithDeviceBiometric('Sign in to SentinelAI', 'Touch your fingerprint sensor to unlock your account')
+      const res = await authenticateWithDeviceBiometric('Sign in to ZolGuard', 'Touch your fingerprint sensor to verify identity')
       if (!res.ok || !res.biometricToken) {
         return setErrorMsg(res.error || 'Fingerprint verification failed.')
       }
@@ -626,7 +626,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
             {tryWay === 'phone' ? (
               <div className="space-y-2.5">
                 <p className="text-xs text-slate-400">
-                  Check your country code &amp; mobile number linked to your SentinelAI Google/Email account:
+                  Check your country code &amp; mobile number linked to your ZolGuard Google/Email account:
                 </p>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-[155px,1fr]">
                   <select
@@ -780,7 +780,7 @@ export function Auth({ mode: initialMode = 'login' }: { mode?: AuthMode }) {
         <div className="mt-6 border-t border-white/10 pt-5 text-center text-sm text-slate-400">
           {mode === 'login' ? (
             <>
-              New to SentinelAI?{' '}
+              New to ZolGuard?{' '}
               <Link className="font-medium text-cyan hover:underline" to="/register">
                 Create an account
               </Link>

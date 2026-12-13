@@ -212,7 +212,7 @@ def stamp_geotag_on_image(
             if (latitude and longitude)
             else "GPS: Location unavailable (enable GPS)"
         )
-        line1 = f"SentinelAI · {subject_label}" + (f" · App: {app_name}" if app_name else "")
+        line1 = f"ZolGuard · {subject_label}" + (f" · App: {app_name}" if app_name else "")
         line2 = f"{gps_line}  |  {ts}"
         line3 = f"Device: {device_label[:56]}" if device_label else "Protected Geotag Evidence"
 

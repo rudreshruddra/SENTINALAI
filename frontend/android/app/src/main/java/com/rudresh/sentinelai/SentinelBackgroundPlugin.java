@@ -1,4 +1,4 @@
-package com.praneethpw.sentinelai;
+package com.rudresh.sentinelai;
 
 import android.Manifest;
 import android.app.Activity;
@@ -173,8 +173,8 @@ public class SentinelBackgroundPlugin extends Plugin {
 
     @PluginMethod
     public void shareAppLink(PluginCall call) {
-        String title = call.getString("title", "SentinelAI Security App");
-        String text = call.getString("text", "Download SentinelAI:");
+        String title = call.getString("title", "ZolGuard Security App");
+        String text = call.getString("text", "Download ZolGuard:");
         String url = call.getString("url", "");
         String body = (url != null && !url.isEmpty()) ? (text + "\n" + url) : text;
         try {
@@ -312,7 +312,7 @@ public class SentinelBackgroundPlugin extends Plugin {
     public void enrollBiometricSecret(PluginCall call) {
         String token = call.getString("biometricToken", "");
         String title = call.getString("title", "Enable Fingerprint Protection");
-        String subtitle = call.getString("subtitle", "Touch your fingerprint sensor to bind SentinelAI to this phone");
+        String subtitle = call.getString("subtitle", "Touch your fingerprint sensor to bind ZolGuard to this phone");
         if (token == null || token.isEmpty()) {
             call.resolve(new JSObject().put("enrolled", false).put("error", "Missing biometric token"));
             return;
@@ -371,7 +371,7 @@ public class SentinelBackgroundPlugin extends Plugin {
 
     @PluginMethod
     public void authenticateBiometric(PluginCall call) {
-        String title = call.getString("title", "SentinelAI Fingerprint Verification");
+        String title = call.getString("title", "ZolGuard Fingerprint Verification");
         String subtitle = call.getString("subtitle", "Touch your fingerprint sensor to verify Owner identity");
         Activity act = getActivity();
         Context ctx = getContext();

@@ -194,7 +194,7 @@ export function LiveProtection() {
       void postLocation(first)
       watch = navigator.geolocation.watchPosition(
         next => {
-          void postLocation(next).catch(() => setLocationError('Location reached the device, but could not sync to SentinelAI. Check your connection.'))
+          void postLocation(next).catch(() => setLocationError('Location reached the device, but could not sync to ZolGuard. Check your connection.'))
         },
         error => {
           if (!active) return
@@ -326,7 +326,7 @@ export function LiveProtection() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2"><MapPinned className="text-cyan" /><h2 className="font-semibold">Live location boundaries</h2></div>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-slate-400">Location monitoring is temporary and browser-permission based. Save your current position as a named boundary, then SentinelAI will create an inbox alert if the live session is outside it.</p>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-slate-400">Location monitoring is temporary and permission-based. Save your current position as a named boundary, and ZolGuard will log an alert if the live session leaves it.</p>
           </div>
           <button onClick={toggleLocation} disabled={locationPermission === 'unsupported'} className={`rounded-md px-4 py-2 text-sm font-semibold disabled:opacity-60 ${locationOn ? 'bg-coral text-white' : 'bg-cyan text-ink'}`}>{locationOn ? 'Stop live location' : 'Enable live location'}</button>
         </div>

@@ -19,8 +19,8 @@ const SOS_SLIDES = [
     accent: 'text-lime',
     bg: 'bg-lime/15 border-lime/30',
     title: 'What Happens Next?',
-    body: 'Once triggered, SentinelAI silently activates SOS mode, locks down evidence, and immediately records your precise live GPS location.',
-    bullets: ['Captures exact live GPS coordinates & accuracy', 'Saves a permanent high-priority incident in your vault', 'Syncs across all open SentinelAI sessions in real time'],
+    body: 'Once triggered, ZolGuard silently activates SOS mode, locks down evidence, and immediately records your precise live GPS location.',
+    bullets: ['Captures exact live GPS coordinates & accuracy', 'Saves a permanent high-priority incident in your vault', 'Syncs across all open ZolGuard sessions in real time'],
   },
   {
     icon: Siren,
@@ -94,7 +94,7 @@ export function SosAndPermissionsHub() {
       const { data } = await api.post<{ incident_id: number; recorded_at: string }>('/guard/power-event', {
         event_type: 'silent_sos',
         actor: 'Silent SOS Activated',
-        device_label: navigator.platform || 'SentinelAI Mobile',
+        device_label: navigator.platform || 'ZolGuard Mobile',
         latitude,
         longitude,
       })
@@ -162,7 +162,7 @@ export function SosAndPermissionsHub() {
             <h2 className="font-semibold text-white">Device Permissions Hub</h2>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            Grant precise location, camera, and alert permissions so SentinelAI can protect your device in real time.
+            Grant precise location, camera, and alert permissions so ZolGuard can protect your device in real time.
           </p>
         </div>
         <div className="grid gap-2 sm:grid-cols-3 text-xs">
@@ -205,7 +205,7 @@ export function SosAndPermissionsHub() {
       {/* 3-Step SOS Walkthrough Modal */}
       {sosGuideOpen && (
         <div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-4 backdrop-blur-md">
-          <div className="glass w-full max-w-md rounded-2xl border border-orange-400/25 bg-[#120704] p-6 text-center shadow-2xl">
+          <div className="glass w-full max-w-md rounded-2xl border border-emerald-400/25 bg-panel p-6 text-center shadow-2xl">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-widest text-cyan">{slide.badge}</span>
               <button type="button" onClick={() => setSosGuideOpen(false)} className="rounded p-1 text-slate-400 hover:text-white">

@@ -176,15 +176,15 @@ export function AppShell() {
     return () => window.removeEventListener('sentinel:lock-now', onLockEvent)
   }, [])
 
-  // Require Owner PIN every time the app is moved to Recents / background and reopened
+  // Require Master Security PIN every time the app is moved to Recents / background and reopened
   useEffect(() => {
     if (!guard.data?.enabled || !guard.data.lock_on_open) return
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
-        // Keep Quick Hand-Off / active guest sessions governed by their own timer & face guard
+        // Keep Temporary Guest Pass / active guest sessions governed by their own timer & face guard
         if (handoffSession || guestSession) return
         sessionStorage.removeItem('sentinel_guard_unlocked')
-        setLockReason('App resumed from Recents / background — enter Owner PIN to unlock.')
+        setLockReason('Session resumed from background — enter Master Security PIN to unlock.')
         setLocked(true)
       }
     }
@@ -226,7 +226,7 @@ export function AppShell() {
       const ms = new Date(handoffSession.expiresAt).getTime() - Date.now()
       if (ms <= 0) {
         setHandoffSecondsLeft(0)
-        void endQuickHandoff('Quick Hand-Off timer expired — pass and map access auto-revoked. Enter Owner PIN to unlock.')
+        void endQuickHandoff('Temporary Guest Pass expired — access and map permissions automatically revoked. Enter Master Security PIN to unlock.')
         return
       }
       setHandoffSecondsLeft(Math.ceil(ms / 1000))
@@ -281,7 +281,7 @@ export function AppShell() {
               setLockReason(data.reason || 'Device moved outside allowed range.')
               setLocked(true)
               startAlarm()
-              void notifyDevice('SentinelAI Range Lock', data.reason || 'Device moved outside allowed range and was locked.')
+              void notifyDevice('ZolGuard Perimeter Lock', data.reason || 'Device moved outside allowed range and was secured.')
             }
           })
           .catch(() => {})
@@ -337,7 +337,7 @@ export function AppShell() {
           setLockReason(msg)
           setLocked(true)
           startAlarm()
-          void notifyDevice('SentinelAI Immediate Face Lock', msg)
+          void notifyDevice('ZolGuard Biometric Lock', msg)
           void client.invalidateQueries({ queryKey: ['guard-incidents'] })
           void client.invalidateQueries({ queryKey: ['guard-logs'] })
         }
@@ -356,7 +356,7 @@ export function AppShell() {
           setLockReason(msg)
           setLocked(true)
           startAlarm()
-          void notifyDevice('SentinelAI Immediate Face Lock', msg)
+          void notifyDevice('ZolGuard Biometric Lock', msg)
         }
       } finally {
         stream?.getTracks().forEach((t) => t.stop())
@@ -371,7 +371,7 @@ export function AppShell() {
     }
   }, [client, guestSession, handoffSession, locked])
 
-  // Continuous 1-minute live face check while SentinelAI app is open, unlocked, AND Owner setup is complete
+  // Continuous 1-minute live face verification while ZolGuard workspace is open, unlocked, and Primary Holder enrollment is complete
   useEffect(() => {
     const prefs = loadPersistentShieldPrefs()
     if (!prefs.liveAppMonitor || locked || !ownerSetupReady) return
@@ -425,8 +425,8 @@ export function AppShell() {
           }
           const form = new FormData()
           form.append('file', new File([blob], 'inapp-monitor.jpg', { type: 'image/jpeg' }))
-          form.append('app_name', 'SentinelAI App')
-          form.append('package_name', 'com.praneethpw.sentinelai')
+          form.append('app_name', 'ZolGuard Workspace')
+          form.append('package_name', 'com.rudresh.sentinelai')
           form.append('device_label', navigator.userAgent.includes('Android') ? 'Android mobile' : navigator.platform || 'Laptop Web')
           if (typeof lat === 'number' && typeof lon === 'number') {
             form.append('latitude', String(lat))
@@ -498,7 +498,7 @@ export function AppShell() {
         void client.invalidateQueries({ queryKey: ['guard-incidents'] })
         void client.invalidateQueries({ queryKey: ['unknown-users'] })
         void client.invalidateQueries({ queryKey: ['admin-overview'] })
-        void notifyDevice(payload.title ?? 'SentinelAI Alert', payload.description ?? 'New security activity recorded.')
+        void notifyDevice(payload.title ?? 'ZolGuard Security Alert', payload.description ?? 'New security activity recorded.')
         const title = (payload.title ?? '').toLowerCase()
         const isSilentDuress = title.includes('duress')
         const isSecurityError = payload.severity === 'critical' || payload.severity === 'high'
@@ -553,7 +553,7 @@ export function AppShell() {
           setLockReason(reason)
           setLocked(true)
           startAlarm()
-          void notifyDevice('SentinelAI Guest Face Lock', reason)
+          void notifyDevice('ZolGuard Guest Verification Lock', reason)
           void client.invalidateQueries({ queryKey: ['guard-incidents'] })
           void client.invalidateQueries({ queryKey: ['guard-logs'] })
           void client.invalidateQueries({ queryKey: ['guard-map-status'] })
@@ -587,18 +587,18 @@ export function AppShell() {
               }
             : undefined
         }
-        cancelLabel="Cancel — Keep Quick Hand-Off Active"
+        cancelLabel="Cancel — Keep Guest Pass Active"
         onUnlockAndHandoff={pendingEndHandoff ? undefined : () => setHandoffOpen(true)}
         onUnlocked={({ actor, result, logId, previousFailures }) => {
           if (pendingEndHandoff) {
             if (result !== 'owner') {
-              // Reject ending Quick Hand-Off if a guest PIN was entered instead of the Owner PIN
-              setLockReason('Only the Owner PIN can end Quick Hand-Off and unlock protected tabs.')
+              // Reject ending Guest Pass if a guest PIN was entered instead of the Master Security PIN
+              setLockReason('Only the Master Security PIN can terminate a Temporary Guest Pass and unlock protected vaults.')
               setLocked(true)
               return
             }
             setPendingEndHandoff(false)
-            void endQuickHandoff('Quick Hand-Off verified & ended by Owner.')
+            void endQuickHandoff('Temporary Guest Pass verified & terminated by Primary Holder.')
             sessionStorage.setItem('sentinel_guard_unlocked', '1')
             setLocked(false)
             setLockReason('')
@@ -627,7 +627,7 @@ export function AppShell() {
         }}
       />
 
-      <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-orange-200/15 bg-ink/90 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
+      <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-slate-700/60 bg-ink/90 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
         <div className="flex items-center gap-3">
           <Link to={inAdmin ? '/admin' : '/app'}>
             <Logo />
@@ -655,11 +655,11 @@ export function AppShell() {
             <button
               type="button"
               onClick={() => setHandoffOpen(true)}
-              title="1-Tap Quick Hand-Off (Instant Guest Pass)"
+              title="Issue Temporary Guest Pass"
               className="flex items-center gap-1.5 rounded-md border border-lime/40 bg-lime/10 px-2.5 py-1.5 text-xs font-semibold text-lime hover:bg-lime/20"
             >
               <UserPlus size={14} />
-              <span className="hidden sm:inline">Quick Hand-Off</span>
+              <span className="hidden sm:inline">Guest Pass</span>
             </button>
           )}
           {guard.data?.configured && (
@@ -699,7 +699,7 @@ export function AppShell() {
       </header>
 
       <div className="mx-auto flex max-w-7xl">
-        <aside className="sticky top-16 hidden h-[calc(100vh-4rem)] w-56 shrink-0 flex-col justify-between border-r border-orange-200/15 p-4 md:flex">
+        <aside className="sticky top-16 hidden h-[calc(100vh-4rem)] w-56 shrink-0 flex-col justify-between border-r border-slate-700/60 p-4 md:flex">
           <div>
             <p className="mb-2 px-3 text-[10px] font-semibold tracking-widest text-slate-500">USER WORKSPACE</p>
             {userNav.map(([Icon, label, path]) => (
@@ -722,7 +722,7 @@ export function AppShell() {
             ))}
 
             {isAdmin && (
-              <div className="mt-5 border-t border-orange-200/15 pt-4">
+              <div className="mt-5 border-t border-slate-700/60 pt-4">
                 <p className="mb-2 px-3 text-[10px] font-semibold tracking-widest text-lime/80">ADMINISTRATION</p>
                 <NavLink
                   to="/admin"
@@ -740,7 +740,7 @@ export function AppShell() {
           </div>
 
           <div className="rounded-lg border border-white/10 bg-white/[.03] p-3 text-xs">
-            <p className="truncate font-medium text-white">{user?.full_name || 'SentinelAI User'}</p>
+            <p className="truncate font-medium text-white">{user?.full_name || 'ZolGuard Account'}</p>
             <p className="truncate text-[11px] text-slate-400">{user?.email}</p>
           </div>
         </aside>
@@ -749,10 +749,10 @@ export function AppShell() {
           {guard.data && !guard.data.configured && !location.pathname.startsWith('/app/guard') && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-cyan/40 bg-cyan/10 px-4 py-3 text-xs text-cyan">
               <span>
-                <strong>1-Step Auto-Setup:</strong> Set your Owner PIN once to auto-activate Lock-on-Open, Intruder Photo/Video, Alarm, Walk-Away GPS &amp; Quick Hand-Off.
+                <strong>Quick Security Initialization:</strong> Configure your Master Security PIN once to enable Lock-on-Open, Intruder Evidence Capture, Perimeter GPS Lock &amp; Guest Pass.
               </span>
               <Link to="/app/guard" className="rounded bg-cyan px-3 py-1.5 font-semibold text-ink hover:opacity-90">
-                Set Owner PIN
+                Configure Master PIN
               </Link>
             </div>
           )}
@@ -761,12 +761,12 @@ export function AppShell() {
               <span className="flex items-center gap-2">
                 <Clock size={15} className="shrink-0" />
                 <span>
-                  <strong>QUICK HAND-OFF ACTIVE</strong> · {handoffSession.actor} ·{' '}
+                  <strong>TEMPORARY GUEST PASS ACTIVE</strong> · {handoffSession.actor} ·{' '}
                   <strong>
                     {String(Math.floor(handoffSecondsLeft / 60)).padStart(2, '0')}:
                     {String(handoffSecondsLeft % 60).padStart(2, '0')}
                   </strong>{' '}
-                  left — face captured, GPS boundary locked &amp; owner settings protected.
+                  remaining — face verification active, GPS perimeter locked &amp; primary settings restricted.
                 </span>
               </span>
               <button
@@ -774,15 +774,15 @@ export function AppShell() {
                 onClick={() => {
                   if (guard.data?.configured) {
                     setPendingEndHandoff(true)
-                    setLockReason('Enter your Owner PIN to end Quick Hand-Off & lock the device.')
+                    setLockReason('Enter your Master Security PIN to revoke the Temporary Guest Pass and secure this device.')
                     setLocked(true)
                   } else {
-                    void endQuickHandoff('Quick Hand-Off ended by owner — temporary pass & map access revoked.')
+                    void endQuickHandoff('Temporary Guest Pass ended by Primary Holder — access & map permissions revoked.')
                   }
                 }}
                 className="rounded bg-lime px-3 py-1.5 font-bold text-ink hover:opacity-90"
               >
-                End &amp; Lock Now
+                Revoke &amp; Lock Now
               </button>
             </div>
           ) : guestSession ? (
@@ -828,25 +828,25 @@ export function AppShell() {
               <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-coral/15 text-coral">
                 <Lock size={28} />
               </div>
-              <h2 className="text-xl font-bold text-white">Owner-Only Protected Area</h2>
+              <h2 className="text-xl font-bold text-white">Restricted Primary Holder Vault</h2>
               <p className="text-sm text-slate-400">
-                Device Guard, Evidence &amp; Map, Unknown Persons Folders, and Settings are locked during{' '}
-                <strong>Quick Hand-Off</strong> so temporary users cannot disable protection or delete evidence.
+                Device Guard, Evidence &amp; Map, Subject Vault, and Settings are restricted during a{' '}
+                <strong>Temporary Guest Pass</strong> so guest sessions cannot alter security policies or delete evidence.
               </p>
               <button
                 type="button"
                 onClick={() => {
                   if (guard.data?.configured) {
                     setPendingEndHandoff(true)
-                    setLockReason('Enter your Owner PIN to end Quick Hand-Off and unlock Owner tabs.')
+                    setLockReason('Enter your Master Security PIN to revoke Guest Pass and unlock protected vaults.')
                     setLocked(true)
                   } else {
-                    void endQuickHandoff('Ended Quick Hand-Off to access owner settings — enter Owner PIN.')
+                    void endQuickHandoff('Ended Temporary Guest Pass to access Primary Holder controls — verify Master PIN.')
                   }
                 }}
                 className="rounded-xl bg-cyan px-5 py-2.5 text-sm font-semibold text-ink hover:opacity-90"
               >
-                End Quick Hand-Off &amp; Enter Owner PIN
+                End Guest Pass &amp; Verify Master PIN
               </button>
             </div>
           ) : (
@@ -857,7 +857,7 @@ export function AppShell() {
 
       <nav
         aria-label="Mobile navigation"
-        className="fixed inset-x-0 bottom-0 z-40 border-t border-orange-200/15 bg-[#090403]/95 px-2 pb-[max(.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-700/60 bg-ink/95 px-2 pb-[max(.5rem,env(safe-area-inset-bottom))] pt-2 backdrop-blur-xl md:hidden"
       >
         <div className="flex gap-1 overflow-x-auto pb-1">
           {userNav.map(([Icon, label, path]) => (

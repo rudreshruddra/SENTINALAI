@@ -1,4 +1,4 @@
-package com.praneethpw.sentinelai;
+package com.rudresh.sentinelai;
 
 import android.Manifest;
 import android.content.Context;

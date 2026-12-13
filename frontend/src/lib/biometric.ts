@@ -36,7 +36,7 @@ export function getDeviceLabel(): string {
   if (ua.includes('Android')) return 'Android Browser'
   if (ua.includes('Windows')) return 'Windows Laptop'
   if (ua.includes('Mac')) return 'Mac Laptop'
-  return navigator.platform || 'SentinelAI Device'
+  return navigator.platform || 'ZolGuard Device'
 }
 
 export async function getLocalBiometricState(): Promise<{
@@ -86,7 +86,7 @@ export async function enrollDeviceBiometric(): Promise<{ ok: boolean; error?: st
       const cred = (await navigator.credentials.create({
         publicKey: {
           challenge,
-          rp: { name: 'SentinelAI Security' },
+          rp: { name: 'ZolGuard Security' },
           user: { id: userBytes, name: deviceId, displayName: deviceLabel },
           pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
           authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' },
@@ -116,7 +116,7 @@ export async function enrollDeviceBiometric(): Promise<{ ok: boolean; error?: st
     const res = await NativeBiometric.enrollBiometricSecret({
       biometricToken: data.biometric_token,
       title: 'Enable Fingerprint Sign-In',
-      subtitle: 'Touch your fingerprint sensor to seal your encrypted SentinelAI key',
+      subtitle: 'Touch your fingerprint sensor to seal your encrypted ZolGuard key',
     })
     if (!res.enrolled) {
       await api.delete(`/auth/biometric?device_id=${encodeURIComponent(deviceId)}`).catch(() => {})
@@ -129,8 +129,8 @@ export async function enrollDeviceBiometric(): Promise<{ ok: boolean; error?: st
 }
 
 export async function authenticateWithDeviceBiometric(
-  title = 'SentinelAI Fingerprint Verification',
-  subtitle = 'Touch your fingerprint sensor to verify Owner identity',
+  title = 'ZolGuard Biometric Verification',
+  subtitle = 'Touch your fingerprint sensor to verify Primary Holder identity',
 ): Promise<{ ok: boolean; deviceId: string; biometricToken?: string; error?: string }> {
   const deviceId = getOrCreateDeviceId()
   if (isAndroidNativeApp()) {

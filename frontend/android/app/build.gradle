@@ -1,14 +1,14 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace = "com.praneethpw.sentinelai"
+    namespace = "com.rudresh.sentinelai"
     compileSdk {
         version = release(rootProject.ext.compileSdkVersion) {
             it.minorApiLevel = rootProject.ext.compileSdkMinorVersion
         }
     }
     defaultConfig {
-        applicationId "com.praneethpw.sentinelai"
+        applicationId "com.rudresh.sentinelai"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode = (System.getenv("ANDROID_VERSION_CODE") ?: "2").toInteger()

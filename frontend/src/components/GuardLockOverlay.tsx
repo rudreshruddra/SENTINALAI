@@ -111,7 +111,7 @@ export function GuardLockOverlay({
     setError('')
     setBusy(true)
     try {
-      const bio = await authenticateWithDeviceBiometric('Unlock SentinelAI Guard', 'Touch your fingerprint sensor to unlock as Owner')
+      const bio = await authenticateWithDeviceBiometric('Unlock ZolGuard Security', 'Touch your fingerprint sensor to verify Primary Holder identity')
       if (!bio.ok || !bio.biometricToken) {
         setError(bio.error || 'Fingerprint cancelled.')
         return
@@ -124,9 +124,9 @@ export function GuardLockOverlay({
       stopAlarm()
       setAlarmOn(false)
       setAttempts(0)
-      onUnlocked({ actor: data.actor || 'Owner (Fingerprint)', result: 'owner', logId: data.log_id })
+      onUnlocked({ actor: data.actor || 'Primary Holder (Biometric)', result: 'owner', logId: data.log_id })
     } catch (err) {
-      setError(apiError(err, 'Fingerprint unlock failed — enter Owner PIN.'))
+      setError(apiError(err, 'Biometric unlock failed — enter Master Security PIN.'))
     } finally {
       setBusy(false)
     }
@@ -406,8 +406,8 @@ export function GuardLockOverlay({
                   : `SECURITY ERROR: ${check.reason || 'Live face does not match the authorised person!'} Device locked & buzz alarm active.`,
             )
             void notifyDevice(
-              check.spoof ? 'SentinelAI Spoof Alert' : 'SentinelAI Guest Face Lock',
-              check.reason || 'Live face verification failed — mobile locked immediately.',
+              check.spoof ? 'ZolGuard Spoof Alert' : 'ZolGuard Guest Verification Lock',
+              check.reason || 'Live face verification failed — device secured immediately.',
             )
             setBusy(false)
             return
@@ -432,13 +432,13 @@ export function GuardLockOverlay({
         if (data.actions?.alarm) {
           startAlarm()
           setAlarmOn(true)
-          void notifyDevice('SentinelAI Intruder Alarm', `${data.attempts} unauthorised unlock attempts detected on your device.`)
+          void notifyDevice('ZolGuard Intruder Alarm', `${data.attempts} unauthorized unlock attempts detected on your device.`)
         }
         if (data.actions?.video) {
-          void notifyDevice('SentinelAI Video Capture', `Recording intruder video after ${data.attempts} failed attempts.`)
+          void notifyDevice('ZolGuard Video Capture', `Recording intruder video after ${data.attempts} failed attempts.`)
           void captureEvidence('video', data.actions.video_seconds ?? 6, data.attempts, Boolean(data.actions.alarm))
         } else if (data.actions?.photo) {
-          void notifyDevice('SentinelAI Intruder Photo', `Captured intruder photo after ${data.attempts} failed attempts.`)
+          void notifyDevice('ZolGuard Intruder Photo', `Captured intruder photo after ${data.attempts} failed attempts.`)
           void captureEvidence('photo', 0, data.attempts, Boolean(data.actions.alarm))
         }
       } else {
@@ -458,7 +458,7 @@ export function GuardLockOverlay({
   }
 
   return (
-    <div data-lock-overlay="true" className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center p-5 backdrop-blur-2xl ${alarmOn ? 'bg-[#2a0400]/95' : 'bg-[#090403]/95'}`}>
+    <div data-lock-overlay="true" className={`fixed inset-0 z-[9999] flex flex-col items-center justify-center p-5 backdrop-blur-2xl ${alarmOn ? 'alert-ember/95 bg-[#2a0400]/95' : 'bg-ink/95'}`}>
       {/* Hidden front-camera capture element */}
       <video ref={videoRef} muted playsInline className="pointer-events-none fixed h-px w-px opacity-0" />
 
@@ -466,9 +466,9 @@ export function GuardLockOverlay({
         <div className={`mx-auto grid h-14 w-14 place-items-center rounded-2xl ${alarmOn ? 'animate-pulse bg-coral text-white' : 'bg-cyan/15 text-cyan'}`}>
           {alarmOn ? <ShieldAlert size={28} /> : <Lock size={26} />}
         </div>
-        <h2 className="mt-4 text-2xl font-semibold">Device Guard Locked</h2>
+        <h2 className="mt-4 text-2xl font-semibold">ZolGuard Security Lock</h2>
         <p className="mt-1.5 text-xs leading-5 text-slate-400">
-          Enter the owner PIN or an authorised guest PIN. Repeated wrong PINs capture photo/video evidence and sound an alarm.
+          Enter your Master Security PIN or an Authorized Guest PIN. Repeated invalid attempts capture evidence and trigger a security alarm.
         </p>
         <div className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[.04] px-2.5 py-1 text-[10px] text-slate-300">
           <span className={`h-2 w-2 rounded-full ${camActive ? 'animate-pulse bg-lime' : 'bg-slate-500'}`} />
@@ -484,7 +484,7 @@ export function GuardLockOverlay({
         {alarmOn && (
           <div className="mt-4 flex items-center justify-between rounded-md border border-coral bg-coral/20 px-3 py-2 text-xs font-semibold text-white">
             <span className="flex items-center gap-2"><Volume2 size={16} className="animate-bounce" /> INTRUDER ALARM ACTIVE</span>
-            <span className="text-[10px] text-orange-200">Enter valid PIN to silence</span>
+            <span className="text-[10px] text-amber-200">Enter valid PIN to silence</span>
           </div>
         )}
 
@@ -576,7 +576,7 @@ export function GuardLockOverlay({
             onClick={() => void submitPin(pin, true)}
             className="mt-2 w-full rounded-lg border border-lime/40 bg-lime/10 py-2.5 text-xs font-semibold text-lime hover:bg-lime/20 disabled:opacity-50"
           >
-            Owner PIN → Unlock &amp; Quick Hand-Off
+            Master PIN → Unlock &amp; Issue Guest Pass
           </button>
         )}
 
@@ -608,7 +608,7 @@ export function GuardLockOverlay({
 
         {alarmOn && (
           <p className="mt-2 flex items-center justify-center gap-1 text-[11px] text-slate-400">
-            <VolumeX size={13} /> Owner or granted PIN stops the alarm immediately.
+            <VolumeX size={13} /> Master PIN or an authorized Guest PIN stops the alarm immediately.
           </p>
         )}
       </div>

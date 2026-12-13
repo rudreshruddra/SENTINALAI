@@ -1,4 +1,4 @@
-package com.praneethpw.sentinelai;
+package com.rudresh.sentinelai;
 
 import android.Manifest;
 import android.app.AppOpsManager;
@@ -293,10 +293,10 @@ public class SentinelGuardService extends Service {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
                     CHANNEL_ID,
-                    "SentinelAI 24/7 Live Device Monitor",
+                    "ZolGuard 24/7 Live Device Monitor",
                     NotificationManager.IMPORTANCE_LOW
             );
-            ch.setDescription("Monitors live GPS, app activity, and non-owner face checks 24/7.");
+            ch.setDescription("Monitors live GPS, app activity, and unrecognized subject checks 24/7.");
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) nm.createNotificationChannel(ch);
         }
@@ -312,8 +312,8 @@ public class SentinelGuardService extends Service {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
         return new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setContentTitle("SentinelAI 24/7 Live Device Monitor")
-                .setContentText("Monitoring active screen, app activity & non-owner face checks.")
+                .setContentTitle("ZolGuard 24/7 Live Device Monitor")
+                .setContentText("Monitoring active screen, app activity & biometric security.")
                 .setSmallIcon(android.R.drawable.ic_lock_lock)
                 .setOngoing(true)
                 .setContentIntent(pi)
@@ -409,7 +409,7 @@ public class SentinelGuardService extends Service {
                                 && !latestPkg.equals("com.android.systemui")) {
                             currentAppPkg = latestPkg;
                             currentAppLabel = latestPkg.equals(getPackageName())
-                                    ? "SentinelAI App"
+                                    ? "ZolGuard App"
                                     : resolveAppLabel(latestPkg);
                             if (!latestPkg.equals(lastReportedPackage) && !latestPkg.equals(getPackageName())) {
                                 lastReportedPackage = latestPkg;

@@ -130,7 +130,7 @@ export function QuickHandoffModal({
       })
       onClose()
     } catch (err) {
-      setError(apiError(err, 'Could not start Quick Hand-Off.'))
+      setError(apiError(err, 'Could not initialize Temporary Guest Pass.'))
     } finally {
       setBusy(false)
     }
@@ -145,8 +145,8 @@ export function QuickHandoffModal({
               <UserPlus size={20} />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-white">1-Tap Quick Hand-Off</h2>
-              <p className="text-xs text-slate-400">Hand over your device safely — zero typing required.</p>
+              <h2 className="text-lg font-bold text-white">Temporary Guest Pass</h2>
+              <p className="text-xs text-slate-400">Hand over your device safely under policy guard — zero typing required.</p>
             </div>
           </div>
           <button type="button" onClick={onClose} className="rounded p-1 text-slate-400 hover:text-white" aria-label="Close">
@@ -199,7 +199,7 @@ export function QuickHandoffModal({
         <div className="rounded-xl border border-white/10 bg-black/35 p-3.5 text-xs text-slate-300 space-y-1.5">
           <p className="flex items-center gap-2"><Camera size={14} className="shrink-0 text-cyan" /> Auto-captures live face photo &amp; logs every screen opened</p>
           <p className="flex items-center gap-2"><MapPin size={14} className="shrink-0 text-lime" /> Locks to your current GPS — auto-locks + alarm if moved away</p>
-          <p className="flex items-center gap-2"><ShieldCheck size={14} className="shrink-0 text-coral" /> Blocks Guard, Evidence &amp; Settings until Owner PIN unlocks</p>
+          <p className="flex items-center gap-2"><ShieldCheck size={14} className="shrink-0 text-coral" /> Restricts Guard, Evidence &amp; Settings until Master PIN unlocks</p>
         </div>
 
         {error && <p className="rounded-lg border border-coral/40 bg-coral/10 px-3 py-2 text-xs text-coral">{error}</p>}
@@ -211,7 +211,7 @@ export function QuickHandoffModal({
             onClick={() => void start()}
             className="flex-1 rounded-xl bg-lime px-4 py-3 text-sm font-bold text-ink hover:opacity-90 disabled:opacity-50"
           >
-            {busy ? 'Activating Quick Hand-Off...' : `Hand Over Now (${minutes === 60 ? '1 hr' : `${minutes} min`})`}
+            {busy ? 'Activating Guest Pass...' : `Issue Guest Pass (${minutes === 60 ? '1 hr' : `${minutes} min`})`}
           </button>
           <button
             type="button"

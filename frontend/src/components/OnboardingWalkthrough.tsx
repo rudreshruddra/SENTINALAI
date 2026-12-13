@@ -6,8 +6,8 @@ const SLIDES = [
     icon: ShieldCheck,
     accent: 'text-cyan',
     bg: 'bg-cyan/15 border-cyan/30',
-    title: 'Your Personal Device Guardian',
-    subtitle: 'Protect your phone and browser with PIN + Live Face verification, 1-Tap Quick Hand-Off, and real-time GPS boundaries.',
+    title: 'Your Enterprise Device Security Workspace',
+    subtitle: 'Protect your phone and browser with Master Security PIN + Live Biometric verification, Temporary Guest Pass, and real-time GPS perimeters.',
   },
   {
     icon: Camera,
@@ -50,9 +50,9 @@ export function OnboardingWalkthrough({
 
   return (
     <div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-4 backdrop-blur-md">
-      <div className="glass relative w-full max-w-md rounded-2xl border border-orange-400/25 bg-[#120704] p-6 text-center shadow-2xl">
+      <div className="glass relative w-full max-w-md rounded-2xl border border-emerald-400/25 bg-panel p-6 text-center shadow-2xl">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-widest text-cyan">SentinelAI Tour</span>
+          <span className="text-[11px] font-semibold uppercase tracking-widest text-cyan">ZolGuard Tour</span>
           <button
             type="button"
             onClick={() => {

@@ -71,7 +71,7 @@ export function SafetyCenter() {
         ? ' Live location is active.'
         : ''
     setDraftMsg(
-      `SentinelAI safety check for ${contact.name}: I am checking in from my live security workspace.${locNote} Please contact me if you do not hear back.`,
+      `ZolGuard safety check for ${contact.name}: I am checking in from my live security workspace.${locNote} Please contact me if you do not hear back.`,
     )
     setCopied(false)
     setSelected(contact)
@@ -157,7 +157,7 @@ export function SafetyCenter() {
               <h2 className="font-semibold">Initiate a safety check</h2>
             </div>
             <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-300">
-              This records a live safety-check event in your private inbox and refreshes every open SentinelAI session. It does not send messages automatically; you choose exactly which contact to message below.
+              This records a live safety-check event in your private inbox and refreshes every open ZolGuard session. It does not send messages automatically; you choose exactly which contact to message below.
             </p>
             {checkNotice && <p className="mt-2 text-xs font-medium text-lime">{checkNotice}</p>}
           </div>
@@ -178,7 +178,7 @@ export function SafetyCenter() {
           <h2 className="font-semibold">Trusted contact actions</h2>
         </div>
         <p className="mt-2 text-sm text-slate-400">
-          Open a prefilled message for a contact when you decide it is appropriate. SentinelAI never sends it without your action.
+          Open a prefilled message for a contact when you decide it is appropriate. ZolGuard never sends it without your action.
         </p>
         {data.contacts.length ? (
           <div className="mt-5 grid gap-3 md:grid-cols-2">
@@ -229,7 +229,7 @@ export function SafetyCenter() {
             const url = URL.createObjectURL(blob)
             const link = document.createElement('a')
             link.href = url
-            link.download = `sentinelai-safety-history-${new Date().toISOString().slice(0, 10)}.csv`
+            link.download = `zolguard-safety-history-${new Date().toISOString().slice(0, 10)}.csv`
             link.click()
             URL.revokeObjectURL(url)
           }

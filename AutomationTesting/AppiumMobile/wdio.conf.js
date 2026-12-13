@@ -17,7 +17,7 @@ exports.config = {
     {
       platformName: 'Android',
       'appium:automationName': 'UiAutomator2',
-      'appium:appPackage': 'com.praneethpw.sentinelai',
+      'appium:appPackage': 'com.rudresh.sentinelai',
       'appium:appActivity': '.MainActivity',
       'appium:appWaitActivity': '*',
       'appium:appWaitDuration': 30000,
@@ -61,7 +61,7 @@ exports.config = {
       testCase: testName,
       description: testName,
       preconditions: 'Android API 29 Emulator with SentinelAI debug APK installed & launched via Appium 2 UiAutomator2',
-      testInput: 'com.praneethpw.sentinelai/.MainActivity',
+      testInput: 'com.rudresh.sentinelai/.MainActivity',
       steps: 'Verify Appium Android WebView driver state and bundled mobile requirements',
       expectedResult: 'Android WebView screen and mobile contract respond without crash',
       actualResult: passed ? 'Passed on real Android emulator/device' : (error?.message || 'Failed'),
