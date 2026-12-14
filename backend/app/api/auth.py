@@ -489,6 +489,24 @@ def _trusted_list(raw: str) -> list[str]:
     return [x.strip() for x in (raw or "").split(",") if x.strip()]
 
 
+def trust_device_id(db: Session, user: User, device_id: str | None) -> None:
+    """Add a verified device_id (e.g. after valid Master Security PIN verification) to the user's trusted devices."""
+    clean = (device_id or "").strip()[:128]
+    if not clean:
+        return
+    profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if not profile:
+        profile = UserProfile(user_id=user.id, trusted_device_id=clean)
+        db.add(profile)
+        db.flush()
+        return
+    trusted = _trusted_list(profile.trusted_device_id)
+    if clean not in trusted:
+        trusted.append(clean)
+        profile.trusted_device_id = ",".join(trusted[-12:])[:255]
+        db.flush()
+
+
 def require_trusted_device_for_profile_edit(db: Session, user: User, device_id: str | None) -> None:
     if not device_id:
         return

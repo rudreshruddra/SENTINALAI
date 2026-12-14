@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.api.auth import require_trusted_device_for_profile_edit
+from app.api.auth import require_trusted_device_for_profile_edit, trust_device_id
 from app.core.config import BACKEND_DIR, get_settings
 from app.core.security import current_user, hash_password, verify_password
 from app.database import get_db
@@ -415,14 +415,16 @@ async def upload_owner_face(
     db: Session = Depends(get_db),
 ):
     _require_holder_role(x_zolguard_role)
-    require_trusted_device_for_profile_edit(db, user, x_device_id)
-    content_type = (file.content_type or "").split(";")[0].strip().lower()
-    if content_type not in {"image/jpeg", "image/png", "image/webp"}:
-        raise HTTPException(415, "Use a JPEG, PNG, or WebP image.")
     guard = guard_for(db, user)
     if guard.pin_hash:
         if not x_master_pin or not verify_password(x_master_pin, guard.pin_hash):
             raise HTTPException(401, "Enter your active Master Security PIN before updating Primary Biometric Photo.")
+        trust_device_id(db, user, x_device_id)
+    else:
+        require_trusted_device_for_profile_edit(db, user, x_device_id)
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise HTTPException(415, "Use a JPEG, PNG, or WebP image.")
     data = await file.read()
     if not data or len(data) > 5_000_000:
         raise HTTPException(413, "Face photo must be under 5 MB.")
@@ -480,11 +482,13 @@ async def enroll_owner_face_pack(
 ):
     """5-Angle + Anti-Spoof Liveness Owner Face Profile Enrollment."""
     _require_holder_role(x_zolguard_role)
-    require_trusted_device_for_profile_edit(db, user, x_device_id)
     guard = guard_for(db, user)
     if guard.pin_hash:
         if not x_master_pin or not verify_password(x_master_pin, guard.pin_hash):
             raise HTTPException(401, "Enter your active Master Security PIN to save your 5-Angle Biometric Profile.")
+        trust_device_id(db, user, x_device_id)
+    else:
+        require_trusted_device_for_profile_edit(db, user, x_device_id)
     if not files or len(files) > 8:
         raise HTTPException(422, "Provide 1 to 8 clear Owner angle captures.")
     raw_frames: list[tuple[bytes, str]] = []

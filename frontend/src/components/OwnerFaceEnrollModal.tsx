@@ -130,6 +130,19 @@ export function OwnerFaceEnrollModal({
     setReady(false)
   }
 
+  // Lock background page scroll while modal is open so mobile swipes scroll ONLY the modal
+  useEffect(() => {
+    if (!open) return
+    const prevHtml = document.documentElement.style.overflow
+    const prevBody = document.body.style.overflow
+    document.documentElement.style.overflow = 'hidden'
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.documentElement.style.overflow = prevHtml
+      document.body.style.overflow = prevBody
+    }
+  }, [open])
+
   useEffect(() => {
     if (!open) {
       stopStream()
@@ -598,14 +611,14 @@ export function OwnerFaceEnrollModal({
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-4 backdrop-blur-sm">
-      <div className="glass w-full max-w-lg rounded-2xl border border-cyan/35 p-5 shadow-2xl space-y-4">
+    <div className="fixed inset-0 z-[9999] flex items-start justify-center overflow-y-auto overscroll-contain bg-black/85 p-3 backdrop-blur-sm sm:items-center sm:p-4">
+      <div className="glass my-auto w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-contain rounded-2xl border border-cyan/35 p-4 shadow-2xl space-y-3 sm:p-5">
         <div className="flex items-start justify-between gap-2">
           <div>
             <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-cyan">
               <ShieldCheck size={15} /> High-Security 5-Angle Biometric Enrollment
             </p>
-            <h3 className="mt-1 text-lg font-semibold text-white">{current.title}</h3>
+            <h3 className="mt-1 text-base font-semibold text-white sm:text-lg">{current.title}</h3>
             <p className="text-xs text-slate-300">{current.prompt}</p>
           </div>
           <button type="button" onClick={onClose} className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-white">
@@ -625,6 +638,22 @@ export function OwnerFaceEnrollModal({
           ))}
         </div>
 
+        {/* Place PIN confirmation near top on Step 5 so mobile keyboards never push it off-screen */}
+        {stepIdx === STEPS.length - 1 && needsPinInput && (
+          <div className="space-y-1.5 rounded-lg border border-cyan/40 bg-cyan/10 p-2.5">
+            <p className="text-[11px] font-semibold text-cyan">Confirm Active Master Security PIN to Save</p>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={8}
+              placeholder="Enter 4–8 digit Master PIN"
+              value={pinConfirm}
+              onChange={(e) => setPinConfirm(e.target.value.replace(/\D/g, '').slice(0, 8))}
+              className="w-full text-sm tracking-widest"
+            />
+          </div>
+        )}
+
         <div className="relative overflow-hidden rounded-lg bg-[#0b0f14] ring-1 ring-white/15">
           <video
             ref={videoRef}
@@ -639,7 +668,7 @@ export function OwnerFaceEnrollModal({
             onLoadedData={() => setReady(true)}
             onCanPlay={() => setReady(true)}
             onPlaying={() => setReady(true)}
-            className="aspect-video w-full bg-[#0b0f14] object-cover"
+            className="aspect-video max-h-[34dvh] w-full bg-[#0b0f14] object-cover sm:max-h-[42dvh]"
           />
           {!ready && !error && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0b0f14] text-xs text-slate-300">
@@ -681,21 +710,6 @@ export function OwnerFaceEnrollModal({
           <div className="flex items-start gap-2 rounded-md border border-coral/40 bg-coral/10 p-2.5 text-xs text-coral">
             <AlertCircle size={15} className="mt-0.5 shrink-0" />
             <p>{error}</p>
-          </div>
-        )}
-
-        {stepIdx === STEPS.length - 1 && needsPinInput && (
-          <div className="space-y-1.5 rounded-lg border border-cyan/30 bg-black/30 p-3">
-            <p className="text-[11px] font-semibold text-cyan">Confirm Active Master Security PIN</p>
-            <input
-              type="password"
-              inputMode="numeric"
-              maxLength={8}
-              placeholder="Enter 4–8 digit Master PIN"
-              value={pinConfirm}
-              onChange={(e) => setPinConfirm(e.target.value.replace(/\D/g, '').slice(0, 8))}
-              className="text-xs"
-            />
           </div>
         )}
 

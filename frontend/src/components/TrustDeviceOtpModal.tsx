@@ -63,8 +63,8 @@ export function TrustDeviceOtpModal({
   }
 
   return createPortal(
-    <div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-4 backdrop-blur-sm">
-      <div className="glass w-full max-w-md rounded-2xl border border-amber-400/40 p-5 shadow-2xl space-y-4">
+    <div className="fixed inset-0 z-[9999] flex items-start justify-center overflow-y-auto overscroll-contain bg-black/85 p-3 backdrop-blur-sm sm:items-center sm:p-4">
+      <div className="glass my-auto w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-2xl border border-amber-400/40 p-5 shadow-2xl space-y-4">
         <div className="flex items-start justify-between gap-2">
           <div>
             <p className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-300">

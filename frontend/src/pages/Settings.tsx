@@ -67,9 +67,15 @@ export function Settings() {
   useEffect(() => { if (me.data) setProfile(me.data) }, [me.data])
   const profileSave = useMutation({
     mutationFn: async () => {
+      if (!profile) throw new Error('Profile not loaded yet.')
       const dual = await verifyDualLockIfActive(guardQuery.data?.biometric_lock_enabled, 'Verify Biometrics to update Primary Holder Profile')
       if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
-      return api.put('/me', profile)
+      return api.put('/me', {
+        full_name: (profile.full_name || '').trim(),
+        phone: (profile.phone || '').trim(),
+        location_label: (profile.location_label || '').trim(),
+        emergency_mode: Boolean(profile.emergency_mode),
+      })
     },
     onSuccess: () => {
       setProfileErr('')
@@ -219,6 +225,10 @@ function AvatarCapture({
 
   useEffect(() => {
     if (!open) return
+    const prevHtml = document.documentElement.style.overflow
+    const prevBody = document.body.style.overflow
+    document.documentElement.style.overflow = 'hidden'
+    document.body.style.overflow = 'hidden'
     let cancelled = false
     ;(window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen = true
 
@@ -258,6 +268,8 @@ function AvatarCapture({
     void startCamera()
     return () => {
       cancelled = true
+      document.documentElement.style.overflow = prevHtml
+      document.body.style.overflow = prevBody
       stopCamera()
     }
   }, [open, facing])
@@ -350,24 +362,14 @@ function AvatarCapture({
       </button>
       {open &&
         createPortal(
-          <div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-5 backdrop-blur-sm">
-            <div className="glass w-full max-w-md rounded-lg p-5 shadow-2xl space-y-3">
+          <div className="fixed inset-0 z-[9999] flex items-start justify-center overflow-y-auto overscroll-contain bg-black/85 p-3 backdrop-blur-sm sm:items-center sm:p-5">
+            <div className="glass my-auto w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-lg p-4 shadow-2xl space-y-3 sm:p-5">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-white">Capture HD Primary Profile Photo</h3>
                 <button type="button" onClick={close} className="rounded p-1 text-slate-400 hover:bg-white/10">
                   <X size={16} />
                 </button>
               </div>
-              <video
-                ref={video}
-                autoPlay
-                muted
-                playsInline
-                onLoadedMetadata={() => setReady(true)}
-                onCanPlay={() => setReady(true)}
-                className="aspect-video w-full rounded-md bg-black object-cover"
-              />
-              {!ready && !error && <p className="text-xs text-slate-400">Starting HD camera...</p>}
               {needsPin && (
                 <div>
                   <label className="mb-1 block text-[11px] font-medium text-amber-200">
@@ -384,6 +386,16 @@ function AvatarCapture({
                   />
                 </div>
               )}
+              <video
+                ref={video}
+                autoPlay
+                muted
+                playsInline
+                onLoadedMetadata={() => setReady(true)}
+                onCanPlay={() => setReady(true)}
+                className="aspect-video max-h-[34dvh] w-full rounded-md bg-black object-cover sm:max-h-[42dvh]"
+              />
+              {!ready && !error && <p className="text-xs text-slate-400">Starting HD camera...</p>}
               {error && (
                 <div className="flex items-start gap-2 rounded-md border border-coral/35 bg-coral/10 p-3 text-xs text-coral">
                   <AlertCircle size={16} className="mt-0.5 shrink-0" />
