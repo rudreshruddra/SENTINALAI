@@ -129,7 +129,7 @@ export function Settings() {
     onError: (err) => {
       setLocalAvatarPreview('')
       const status = (err as { response?: { status?: number } })?.response?.status
-      if (status === 401) {
+      if (status === 401 || status === 403) {
         sessionStorage.removeItem('zolguard_session_pin')
       }
       if (isNewDeviceOtpRequiredError(err)) {

@@ -95,7 +95,7 @@ async def upload_avatar(
     guard = db.scalar(select(GuardSettings).where(GuardSettings.user_id == user.id))
     if guard and guard.pin_hash:
         if not x_master_pin or not verify_password(x_master_pin, guard.pin_hash):
-            raise HTTPException(401, "Enter your active Master Security PIN before updating your face photo.")
+            raise HTTPException(403, "Incorrect Master Security PIN. Enter your active Master PIN to save your photo.")
         trust_device_id(db, user, x_device_id)
     else:
         require_trusted_device_for_profile_edit(db, user, x_device_id)

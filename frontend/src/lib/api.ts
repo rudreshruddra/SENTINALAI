@@ -150,7 +150,20 @@ api.interceptors.response.use(
       return api(cfg)
     }
 
-    if (status === 401 && !url.includes('/auth/')) {
+    const detailStr =
+      typeof (error.response?.data as { detail?: unknown } | undefined)?.detail === 'string'
+        ? String((error.response?.data as { detail?: string }).detail)
+        : ''
+    const isPinOrActionCheck =
+      /master.*pin|security pin|wrong pin|account password/i.test(detailStr) ||
+      url.includes('/me/avatar') ||
+      url.includes('/guard/owner-face') ||
+      url.includes('/guard/pin') ||
+      url.includes('/guard/duress-pin') ||
+      url.includes('/guard/unlock') ||
+      url.includes('/guard/verify-master-pin')
+
+    if (status === 401 && !url.includes('/auth/') && !isPinOrActionCheck) {
       clearSession()
       if (typeof window !== 'undefined' && !['/login', '/register', '/forgot-password', '/verify-email', '/'].includes(window.location.pathname)) {
         window.location.assign('/login')

@@ -418,7 +418,7 @@ async def upload_owner_face(
     guard = guard_for(db, user)
     if guard.pin_hash:
         if not x_master_pin or not verify_password(x_master_pin, guard.pin_hash):
-            raise HTTPException(401, "Enter your active Master Security PIN before updating Primary Biometric Photo.")
+            raise HTTPException(403, "Incorrect Master Security PIN. Enter your active Master PIN to save your photo.")
         trust_device_id(db, user, x_device_id)
     else:
         require_trusted_device_for_profile_edit(db, user, x_device_id)
@@ -487,7 +487,7 @@ async def enroll_owner_face_pack(
     guard = guard_for(db, user)
     if guard.pin_hash:
         if not x_master_pin or not verify_password(x_master_pin, guard.pin_hash):
-            raise HTTPException(401, "Enter your active Master Security PIN to save your 5-Angle Biometric Profile.")
+            raise HTTPException(403, "Incorrect Master Security PIN. Enter your active Master PIN to save your 5-Angle Profile.")
         trust_device_id(db, user, x_device_id)
     else:
         require_trusted_device_for_profile_edit(db, user, x_device_id)
