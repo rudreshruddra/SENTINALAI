@@ -813,7 +813,7 @@ export function DeviceGuard() {
                   }}
                   className="inline-flex items-center gap-1.5 rounded-md bg-cyan px-3.5 py-2 text-xs font-bold text-ink"
                 >
-                  <ShieldCheck size={14} /> Launch 5-Angle 3D Biometric Scan
+                  <ShieldCheck size={14} /> {(guard.data?.enrolled_angles_count || 0) >= 5 ? 'Retake 5-Angle 3D Biometric Scan' : 'Launch 5-Angle 3D Biometric Scan'}
                 </button>
               </div>
               <FaceCapture
@@ -1264,8 +1264,13 @@ export function DeviceGuard() {
                   onClick={() => void toggleNonOwnerScreenRecording(true)}
                   className="w-full rounded-md border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
                 >
-                  Tap to Activate Screen Recording Permission (Required once per phone restart)
+                  Tap to Activate Screen Recording Permission (Choose Entire Screen)
                 </button>
+              )}
+              {bgStatus.native && Boolean((bgStatus as { lastScreenRecordStatus?: string }).lastScreenRecordStatus) && (
+                <p className="rounded-md border border-cyan/30 bg-cyan/10 px-2.5 py-1.5 text-[11px] text-cyan">
+                  Last Screen Recording: {(bgStatus as { lastScreenRecordStatus?: string }).lastScreenRecordStatus}
+                </p>
               )}
               {bgStatus.native && (
                 <div className="grid gap-2 sm:grid-cols-3 pt-1">

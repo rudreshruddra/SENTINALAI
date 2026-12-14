@@ -107,6 +107,7 @@ export function OwnerFaceEnrollModal({
   const [poseReady, setPoseReady] = useState(false)
   const [poseDiffPct, setPoseDiffPct] = useState(0)
   const [pinConfirm, setPinConfirm] = useState('')
+  const [savedSummary, setSavedSummary] = useState<{ enrolled_angles_count: number; owner_face_path: string } | null>(null)
   const [trustModalOpen, setTrustModalOpen] = useState(false)
   const [meshTelemetry, setMeshTelemetry] = useState<string>('')
   const [captured, setCaptured] = useState<
@@ -138,6 +139,7 @@ export function OwnerFaceEnrollModal({
       setPoseReady(false)
       setPoseDiffPct(0)
       setPinConfirm('')
+      setSavedSummary(null)
       setBusy(false)
       basePoseRef.current = null
       baseLandmarkRef.current = null
@@ -161,7 +163,7 @@ export function OwnerFaceEnrollModal({
       const grabStream = async () => {
         try {
           return await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: facing }, width: { ideal: 960 }, height: { ideal: 720 } },
+            video: { facingMode: { ideal: facing }, width: { ideal: 1280, min: 640 }, height: { ideal: 720, min: 480 } },
             audio: false,
           })
         } catch {
@@ -358,17 +360,19 @@ export function OwnerFaceEnrollModal({
     const v = videoRef.current
     if (!v || !v.videoWidth || !v.videoHeight) return Promise.resolve(null)
     const canvas = document.createElement('canvas')
-    const maxDim = 960
+    const maxDim = 1280
     const scale = Math.min(1, maxDim / Math.max(v.videoWidth, v.videoHeight))
     canvas.width = Math.max(1, Math.round(v.videoWidth * scale))
     canvas.height = Math.max(1, Math.round(v.videoHeight * scale))
     const ctx = canvas.getContext('2d')
     if (!ctx) return Promise.resolve(null)
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(v, 0, 0, canvas.width, canvas.height)
 
     const fallbackDataUrlBlob = (): Blob | null => {
       try {
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.88)
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.94)
         const b64 = dataUrl.split(',')[1] || ''
         if (!b64) return null
         const bin = atob(b64)
@@ -395,7 +399,7 @@ export function OwnerFaceEnrollModal({
           resolve(b && b.size > 0 ? b : fallbackDataUrlBlob())
         },
         'image/jpeg',
-        0.88,
+        0.94,
       )
     })
   }
@@ -527,9 +531,14 @@ export function OwnerFaceEnrollModal({
         { headers },
       )
       if (activePin) sessionStorage.setItem('zolguard_session_pin', activePin)
+      stopStream()
+      setSavedSummary(data)
       onCompleted(data)
-      onClose()
     } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 401) {
+        sessionStorage.removeItem('zolguard_session_pin')
+      }
       if (isNewDeviceOtpRequiredError(err)) {
         setTrustModalOpen(true)
       } else {
@@ -542,6 +551,51 @@ export function OwnerFaceEnrollModal({
 
   if (!open) return null
   const current = STEPS[stepIdx]
+
+  if (savedSummary) {
+    return createPortal(
+      <div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-4 backdrop-blur-sm">
+        <div className="glass w-full max-w-md rounded-2xl border border-lime/45 p-6 text-center shadow-2xl space-y-4">
+          <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-lime/15 text-lime">
+            <CheckCircle2 size={30} />
+          </div>
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-lime">Biometric Vault Updated</p>
+            <h3 className="mt-1 text-xl font-bold text-white">5-Angle Profile Saved Successfully</h3>
+            <p className="mt-1.5 text-xs leading-5 text-slate-300">
+              All <strong>{savedSummary.enrolled_angles_count} / 8 HD biometric angles</strong> + 3D liveness signatures are now saved permanently in your PostgreSQL Vault.
+            </p>
+          </div>
+          <div className="flex flex-wrap justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                captured.forEach((c) => URL.revokeObjectURL(c.previewUrl))
+                basePoseRef.current = null
+                baseLandmarkRef.current = null
+                step2DirRef.current = 0
+                setCaptured([])
+                setStepIdx(0)
+                setError('')
+                setSavedSummary(null)
+              }}
+              className="rounded-md border border-white/20 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/10"
+            >
+              Retake Scan
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-md bg-lime px-5 py-2 text-xs font-bold text-ink"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      </div>,
+      document.body,
+    )
+  }
 
   return createPortal(
     <div className="fixed inset-0 z-[9999] grid place-items-center bg-black/85 p-4 backdrop-blur-sm">

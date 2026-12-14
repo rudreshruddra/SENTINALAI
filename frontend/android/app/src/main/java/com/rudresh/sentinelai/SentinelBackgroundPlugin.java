@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.BatteryManager;
@@ -116,6 +117,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("screenRecordSeconds", screenRecordSeconds);
         ret.put("monitorCamera", monitorCamera != null ? monitorCamera : "front");
         ret.put("screenCaptureActive", SentinelGuardService.activeProjection != null || SentinelGuardService.projectionResultData != null);
+        ret.put("lastScreenRecordStatus", SentinelGuardService.lastScreenRecordStatus != null ? SentinelGuardService.lastScreenRecordStatus : "");
         ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
         ret.put("usbDebugConnected", isUsbDebugConnected(ctx));
         ret.put("running", started);
@@ -142,6 +144,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("screenRecordSeconds", prefs.getInt(SentinelGuardService.KEY_SCREEN_RECORD_SECONDS, 30));
         ret.put("monitorCamera", prefs.getString(SentinelGuardService.KEY_MONITOR_CAMERA, "front"));
         ret.put("screenCaptureActive", SentinelGuardService.activeProjection != null || SentinelGuardService.projectionResultData != null);
+        ret.put("lastScreenRecordStatus", SentinelGuardService.lastScreenRecordStatus != null ? SentinelGuardService.lastScreenRecordStatus : "");
         ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
         ret.put("usbDebugConnected", isUsbDebugConnected(ctx));
         ret.put("running", SentinelGuardService.isRunning);
@@ -157,7 +160,9 @@ public class SentinelBackgroundPlugin extends Plugin {
                 call.resolve(new JSObject().put("granted", false));
                 return;
             }
-            Intent captureIntent = mpm.createScreenCaptureIntent();
+            Intent captureIntent = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    ? mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                    : mpm.createScreenCaptureIntent();
             startActivityForResult(call, captureIntent, "handleScreenCaptureResult");
         } catch (Exception e) {
             call.resolve(new JSObject().put("granted", false));

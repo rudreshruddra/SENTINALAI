@@ -39,6 +39,9 @@ import android.media.ImageReader;
 import android.media.MediaRecorder;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.util.Log;
+import android.util.Size;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -102,6 +105,8 @@ public class SentinelGuardService extends Service {
     public static volatile int projectionResultCode = 0;
     public static volatile Intent projectionResultData = null;
     public static volatile MediaProjection activeProjection = null;
+    public static volatile String lastScreenRecordStatus = "";
+    private static final String TAG = "ZolGuardService";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -452,9 +457,13 @@ public class SentinelGuardService extends Service {
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(payload.getBytes(StandardCharsets.UTF_8));
             }
-            conn.getResponseCode();
+            int respCode = conn.getResponseCode();
             conn.disconnect();
-        } catch (Exception ignored) {
+            lastScreenRecordStatus = "Uploaded " + Math.max(1, videoBytes.length / 1024) + " KB MP4 (HTTP " + respCode + ")";
+            Log.i(TAG, lastScreenRecordStatus);
+        } catch (Exception ex) {
+            lastScreenRecordStatus = "Upload failed: " + ex.getMessage();
+            Log.e(TAG, lastScreenRecordStatus);
         }
     }
 
@@ -549,9 +558,13 @@ public class SentinelGuardService extends Service {
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(payload.getBytes(StandardCharsets.UTF_8));
             }
-            conn.getResponseCode();
+            int respCode = conn.getResponseCode();
             conn.disconnect();
-        } catch (Exception ignored) {
+            lastScreenRecordStatus = "Uploaded " + Math.max(1, videoBytes.length / 1024) + " KB MP4 (HTTP " + respCode + ")";
+            Log.i(TAG, lastScreenRecordStatus);
+        } catch (Exception ex) {
+            lastScreenRecordStatus = "Upload failed: " + ex.getMessage();
+            Log.e(TAG, lastScreenRecordStatus);
         }
     }
 
@@ -569,7 +582,7 @@ public class SentinelGuardService extends Service {
             if (degrees != 0) m.postRotate(degrees);
             Bitmap rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            rotated.compress(Bitmap.CompressFormat.JPEG, 90, baos);
+            rotated.compress(Bitmap.CompressFormat.JPEG, 95, baos);
             if (rotated != bmp) rotated.recycle();
             bmp.recycle();
             return baos.toByteArray();
@@ -628,7 +641,34 @@ public class SentinelGuardService extends Service {
                     if (im != null) im.close();
                 }
             }, cameraHandler);
-            final ImageReader reader = ImageReader.newInstance(960, 720, ImageFormat.JPEG, 2);
+            int stillW = 1280;
+            int stillH = 960;
+            try {
+                CameraCharacteristics chosenChars = manager.getCameraCharacteristics(chosenId);
+                StreamConfigurationMap map = chosenChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                if (map != null) {
+                    Size[] sizes = map.getOutputSizes(ImageFormat.JPEG);
+                    if (sizes != null && sizes.length > 0) {
+                        Size best = null;
+                        int bestDiff = Integer.MAX_VALUE;
+                        for (Size s : sizes) {
+                            if (s.getWidth() >= 640 && s.getWidth() <= 1920 && s.getHeight() >= 480 && s.getHeight() <= 1440) {
+                                int diff = Math.abs(s.getWidth() - 1280) + Math.abs(s.getHeight() - 960);
+                                if (diff < bestDiff) {
+                                    bestDiff = diff;
+                                    best = s;
+                                }
+                            }
+                        }
+                        if (best != null) {
+                            stillW = best.getWidth();
+                            stillH = best.getHeight();
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            final ImageReader reader = ImageReader.newInstance(stillW, stillH, ImageFormat.JPEG, 2);
             final AtomicBoolean captureDone = new AtomicBoolean(false);
             final CameraDevice[] openedCam = new CameraDevice[1];
             final Runnable cleanupAll = () -> {
@@ -682,6 +722,7 @@ public class SentinelGuardService extends Service {
                         stillReq.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
                         stillReq.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
                         stillReq.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                        stillReq.set(CaptureRequest.JPEG_QUALITY, (byte) 95);
 
                         camera.createCaptureSession(Arrays.asList(warmupReader.getSurface(), reader.getSurface()), new CameraCaptureSession.StateCallback() {
                             @Override
@@ -912,9 +953,13 @@ public class SentinelGuardService extends Service {
                 os.write(jpegBytes);
                 os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
             }
-            conn.getResponseCode();
+            int respCode = conn.getResponseCode();
             conn.disconnect();
-        } catch (Exception ignored) {
+            lastScreenRecordStatus = "Uploaded " + Math.max(1, videoBytes.length / 1024) + " KB MP4 (HTTP " + respCode + ")";
+            Log.i(TAG, lastScreenRecordStatus);
+        } catch (Exception ex) {
+            lastScreenRecordStatus = "Upload failed: " + ex.getMessage();
+            Log.e(TAG, lastScreenRecordStatus);
         }
     }
 
@@ -922,73 +967,110 @@ public class SentinelGuardService extends Service {
         long nowMs = System.currentTimeMillis();
         if (isScreenRecording || (nowMs - lastScreenRecordMs < MIN_SCREEN_RECORD_GAP_MS)) return;
         initMediaProjectionIfAvailable();
-        if (activeProjection == null) return;
+        if (activeProjection == null) {
+            lastScreenRecordStatus = "Screen recording permission inactive — tap Enable Screen Recording in Guard.";
+            Log.w(TAG, lastScreenRecordStatus);
+            return;
+        }
 
         long targetMs = Math.max(5_000L, Math.min(durationMs, 60_000L));
         acquireBriefWakeLock(targetMs + 25_000L);
         isScreenRecording = true;
         lastScreenRecordMs = nowMs;
         File outFile = new File(getCacheDir(), "non-owner-screen-" + System.currentTimeMillis() + ".mp4");
-        MediaRecorder recorder = null;
-        VirtualDisplay vDisplay = null;
-        try {
-            int rawW = getResources().getDisplayMetrics().widthPixels;
-            int rawH = getResources().getDisplayMetrics().heightPixels;
-            float scale = Math.min(1.0f, 720.0f / Math.max(1, Math.min(rawW, rawH)));
-            int width = Math.max(320, (Math.round(rawW * scale) / 16) * 16);
-            int height = Math.max(480, (Math.round(rawH * scale) / 16) * 16);
-            int dpi = getResources().getDisplayMetrics().densityDpi;
-            int bitRate = targetMs >= 55_000L ? 650_000 : (targetMs >= 25_000L ? 850_000 : 1_000_000);
-            int fps = targetMs >= 55_000L ? 10 : (targetMs >= 25_000L ? 12 : 15);
-            recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? new MediaRecorder(this) : new MediaRecorder();
-            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
-            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            recorder.setOutputFile(outFile.getAbsolutePath());
-            recorder.setVideoSize(width, height);
-            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
-            recorder.setVideoEncodingBitRate(bitRate);
-            recorder.setVideoFrameRate(fps);
-            recorder.prepare();
 
-            vDisplay = activeProjection.createVirtualDisplay(
-                    "SentinelNonOwnerRecord",
-                    width,
-                    height,
-                    dpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    recorder.getSurface(),
-                    null,
-                    null
-            );
-            recorder.start();
-            long elapsed = 0L;
-            while (elapsed < targetMs) {
-                Thread.sleep(500L);
-                elapsed += 500L;
-                // Stop gracefully if screen locks or projection is revoked, preserving recorded footage
-                if (activeProjection == null || !isScreenUnlocked()) {
+        int rawW = getResources().getDisplayMetrics().widthPixels;
+        int rawH = getResources().getDisplayMetrics().heightPixels;
+        int dpi = getResources().getDisplayMetrics().densityDpi;
+        // Keep longest side <= 1280 and shortest <= 720 (multiples of 16) for universal H.264 encoder compatibility
+        float scale = Math.min(
+                1.0f,
+                Math.min(
+                        720.0f / Math.max(1, Math.min(rawW, rawH)),
+                        1280.0f / Math.max(1, Math.max(rawW, rawH))
+                )
+        );
+        int prefW = Math.max(320, (Math.round(rawW * scale) / 16) * 16);
+        int prefH = Math.max(480, (Math.round(rawH * scale) / 16) * 16);
+        int[][] profiles = new int[][]{
+                new int[]{prefW, prefH},
+                new int[]{480, 864},
+        };
+
+        boolean recorded = false;
+        String lastErr = "";
+        for (int[] prof : profiles) {
+            if (activeProjection == null) break;
+            int width = prof[0];
+            int height = prof[1];
+            MediaRecorder recorder = null;
+            VirtualDisplay vDisplay = null;
+            try {
+                if (outFile.exists()) outFile.delete();
+                int bitRate = targetMs >= 55_000L ? 650_000 : (targetMs >= 25_000L ? 850_000 : 1_000_000);
+                int fps = targetMs >= 55_000L ? 10 : (targetMs >= 25_000L ? 12 : 15);
+                recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? new MediaRecorder(this) : new MediaRecorder();
+                recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                recorder.setOutputFile(outFile.getAbsolutePath());
+                recorder.setVideoSize(width, height);
+                recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+                recorder.setVideoEncodingBitRate(bitRate);
+                recorder.setVideoFrameRate(fps);
+                recorder.prepare();
+
+                vDisplay = activeProjection.createVirtualDisplay(
+                        "SentinelNonOwnerRecord",
+                        width,
+                        height,
+                        dpi,
+                        DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                        recorder.getSurface(),
+                        null,
+                        cameraHandler
+                );
+                recorder.start();
+                lastScreenRecordStatus = "Recording " + (targetMs / 1000L) + "s clip (" + width + "x" + height + ")...";
+                Log.i(TAG, lastScreenRecordStatus);
+                long elapsed = 0L;
+                while (elapsed < targetMs) {
+                    Thread.sleep(500L);
+                    elapsed += 500L;
+                    if (activeProjection == null || !isScreenUnlocked()) {
+                        break;
+                    }
+                }
+                try {
+                    recorder.stop();
+                } catch (Exception stopEx) {
+                    Log.w(TAG, "MediaRecorder stop warning: " + stopEx.getMessage());
+                }
+                if (outFile.exists() && outFile.length() > 1500) {
+                    recorded = true;
                     break;
                 }
+            } catch (Exception ex) {
+                lastErr = ex.getClass().getSimpleName() + ": " + ex.getMessage();
+                Log.e(TAG, "Screen record attempt (" + width + "x" + height + ") failed: " + lastErr);
+            } finally {
+                try {
+                    if (vDisplay != null) vDisplay.release();
+                } catch (Exception ignored) {
+                }
+                try {
+                    if (recorder != null) recorder.release();
+                } catch (Exception ignored) {
+                }
             }
-            recorder.stop();
-        } catch (Exception ignored) {
-        } finally {
-            try {
-                if (vDisplay != null) vDisplay.release();
-            } catch (Exception ignored) {
-            }
-            try {
-                if (recorder != null) recorder.release();
-            } catch (Exception ignored) {
-            }
-            isScreenRecording = false;
-            lastScreenRecordMs = System.currentTimeMillis();
         }
+        isScreenRecording = false;
+        lastScreenRecordMs = System.currentTimeMillis();
 
-        if (outFile.exists() && outFile.length() > 1000) {
+        if (recorded && outFile.exists() && outFile.length() > 1500) {
             uploadScreenVideo(outFile, unknownPersonId, faceIncidentId, appName, pkgName);
+        } else if (!lastErr.isEmpty()) {
+            lastScreenRecordStatus = "Recording failed: " + lastErr;
         }
-        // Clean temporary cache file
         try {
             outFile.delete();
         } catch (Exception ignored) {
@@ -1043,9 +1125,13 @@ public class SentinelGuardService extends Service {
                 os.write(videoBytes);
                 os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
             }
-            conn.getResponseCode();
+            int respCode = conn.getResponseCode();
             conn.disconnect();
-        } catch (Exception ignored) {
+            lastScreenRecordStatus = "Uploaded " + Math.max(1, videoBytes.length / 1024) + " KB MP4 (HTTP " + respCode + ")";
+            Log.i(TAG, lastScreenRecordStatus);
+        } catch (Exception ex) {
+            lastScreenRecordStatus = "Upload failed: " + ex.getMessage();
+            Log.e(TAG, lastScreenRecordStatus);
         }
     }
 

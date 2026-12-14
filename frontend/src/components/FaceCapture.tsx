@@ -43,7 +43,7 @@ export function FaceCapture({
     async function acquireStream(): Promise<MediaStream> {
       try {
         return await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facing }, width: { ideal: 960 }, height: { ideal: 960 } },
+          video: { facingMode: { ideal: facing }, width: { ideal: 1280, min: 640 }, height: { ideal: 720, min: 480 } },
           audio: false,
         })
       } catch {
@@ -108,7 +108,7 @@ export function FaceCapture({
     }
     const vw = video.current.videoWidth
     const vh = video.current.videoHeight
-    const maxDim = 960
+    const maxDim = 1280
     const scale = Math.min(1, maxDim / Math.max(vw, vh))
     const canvas = document.createElement('canvas')
     canvas.width = Math.max(1, Math.round(vw * scale))
@@ -118,6 +118,8 @@ export function FaceCapture({
       setError('Could not initialize camera canvas. Please retry.')
       return
     }
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(video.current, 0, 0, canvas.width, canvas.height)
 
     const finalize = (blob: Blob) => {
@@ -135,7 +137,7 @@ export function FaceCapture({
         }
         // Android WebView fallback via dataURL when toBlob returns null/empty
         try {
-          const dataUrl = canvas.toDataURL('image/jpeg', 0.88)
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.94)
           const b64 = dataUrl.split(',')[1] || ''
           const bin = atob(b64)
           const bytes = new Uint8Array(bin.length)
