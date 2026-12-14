@@ -23,7 +23,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { useRealtime } from '../hooks/useRealtime'
 import { notifyDevice, setConfiguredAlarmEnabled, setConfiguredAlarmSound } from '../lib/alarm'
 import { api, clearSession, getStoredUser } from '../lib/api'
-import { isAndroidNativeApp, loadPersistentShieldPrefs, stopNativeBackgroundService, syncNativeBackgroundService } from '../lib/backgroundShield'
+import { getNativeBackgroundStatus, isAndroidNativeApp, loadPersistentShieldPrefs, stopNativeBackgroundService, syncNativeBackgroundService } from '../lib/backgroundShield'
 import { GuardLockOverlay } from './GuardLockOverlay'
 import { Logo } from './Logo'
 import { QuickHandoffModal, type HandoffSession } from './QuickHandoffModal'
@@ -138,7 +138,14 @@ export function AppShell() {
     staleTime: 300_000,
   })
   const installedBuildTs = typeof __APP_BUILD_TS__ === 'number' ? __APP_BUILD_TS__ : 0
-  const installedVersionCode = typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 0
+  const [nativeVersionCode, setNativeVersionCode] = useState(0)
+  useEffect(() => {
+    if (!isAndroidNativeApp()) return
+    void getNativeBackgroundStatus().then((st) => {
+      if (st?.appVersionCode) setNativeVersionCode(Number(st.appVersionCode))
+    })
+  }, [])
+  const installedVersionCode = nativeVersionCode || (typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 0)
   const hasNewApk = Boolean(
     isAndroidNativeApp() &&
       apkInfo.data?.available &&
@@ -656,9 +663,9 @@ export function AppShell() {
         }}
       />
 
-      <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-slate-700/60 bg-ink/90 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
-        <div className="flex items-center gap-3">
-          <Link to={inAdmin ? '/admin' : '/app'}>
+      <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-2 border-b border-slate-700/60 bg-ink/90 px-3 backdrop-blur-xl sm:px-6 lg:px-8">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+          <Link to={inAdmin ? '/admin' : '/app'} className="shrink-0">
             <Logo />
           </Link>
           <span
@@ -674,7 +681,7 @@ export function AppShell() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2 text-sm text-slate-300">
+        <div className="flex shrink-0 items-center gap-1.5 text-sm text-slate-300 sm:gap-2">
           <button
             type="button"
             onClick={async () => {
@@ -688,7 +695,7 @@ export function AppShell() {
             }}
             aria-label="Refresh workspace"
             title="Refresh live alerts & evidence"
-            className="flex items-center gap-1 rounded-md border border-cyan/30 bg-cyan/10 px-2.5 py-1.5 text-xs font-semibold text-cyan hover:bg-cyan/20"
+            className="flex items-center gap-1 rounded-md border border-cyan/30 bg-cyan/10 p-2 text-xs font-semibold text-cyan hover:bg-cyan/20 sm:px-2.5 sm:py-1.5"
           >
             <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
             <span className="hidden sm:inline">Refresh</span>

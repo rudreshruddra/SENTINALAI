@@ -135,6 +135,16 @@ public class SentinelBackgroundPlugin extends Plugin {
                 ignoringBattery = pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
             }
         }
+        long appVersionCode = 0L;
+        String appVersionName = "";
+        try {
+            android.content.pm.PackageInfo pInfo = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            appVersionName = pInfo.versionName != null ? pInfo.versionName : "";
+            appVersionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pInfo.getLongVersionCode()
+                    : pInfo.versionCode;
+        } catch (Exception ignored) {
+        }
         JSObject ret = new JSObject();
         ret.put("enabled", prefs.getBoolean(SentinelGuardService.KEY_ENABLED, false));
         ret.put("autoStartOnBoot", prefs.getBoolean(SentinelGuardService.KEY_AUTO_BOOT, true));
@@ -149,6 +159,8 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("usbDebugConnected", isUsbDebugConnected(ctx));
         ret.put("running", SentinelGuardService.isRunning);
         ret.put("ignoringBatteryOptimizations", ignoringBattery);
+        ret.put("appVersionCode", appVersionCode);
+        ret.put("appVersionName", appVersionName);
         call.resolve(ret);
     }
 

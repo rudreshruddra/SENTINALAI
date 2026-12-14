@@ -1,8 +1,8 @@
 import { useQuery } from '@tanstack/react-query'
 import { Check, CheckCircle2, Copy, Download, Laptop, RefreshCw, Share2, ShieldCheck, Smartphone } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { API_ORIGIN, api } from '../lib/api'
-import { isAndroidNativeApp, shareNativeAppLink } from '../lib/backgroundShield'
+import { getNativeBackgroundStatus, isAndroidNativeApp, shareNativeAppLink } from '../lib/backgroundShield'
 import { formatLocalDateTime } from '../lib/time'
 
 const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; detail: string }[] = [
@@ -111,8 +111,21 @@ export function Updates() {
   const [checkedMsg, setCheckedMsg] = useState('')
   const [copied, setCopied] = useState(false)
   const installedBuildTs = typeof __APP_BUILD_TS__ === 'number' ? __APP_BUILD_TS__ : 0
-  const installedVersionName = typeof __APP_VERSION_NAME__ === 'string' ? __APP_VERSION_NAME__ : 'Installed Build'
-  const installedVersionCode = typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 0
+  const [nativeVer, setNativeVer] = useState<{ code: number; name: string }>({ code: 0, name: '' })
+
+  useEffect(() => {
+    if (!isAndroid) return
+    void getNativeBackgroundStatus().then((st) => {
+      if (st?.appVersionCode || st?.appVersionName) {
+        setNativeVer({ code: Number(st.appVersionCode || 0), name: String(st.appVersionName || '') })
+      }
+    })
+  }, [isAndroid])
+
+  const installedVersionName =
+    nativeVer.name || (typeof __APP_VERSION_NAME__ === 'string' ? __APP_VERSION_NAME__ : 'Installed Build')
+  const installedVersionCode =
+    nativeVer.code || (typeof __APP_VERSION_CODE__ === 'number' ? __APP_VERSION_CODE__ : 0)
 
   const apkInfo = useQuery({
     queryKey: ['apk-info'],

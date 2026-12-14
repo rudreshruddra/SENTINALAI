@@ -817,7 +817,7 @@ export function DeviceGuard() {
                 </button>
               </div>
               <FaceCapture
-                previewUrl={draft.owner_face_path ? `${API_ORIGIN}${draft.owner_face_path}` : null}
+                previewUrl={draft.owner_face_path ? `${API_ORIGIN}/api/v1/me/avatar` : null}
                 onCapture={(file) => uploadOwnerFace.mutate(file)}
                 label="Quick Single Photo Update"
               />

@@ -41,6 +41,8 @@ type SentinelBackgroundNative = {
     usbDebugConnected?: boolean
     running: boolean
     ignoringBatteryOptimizations: boolean
+    appVersionCode?: number
+    appVersionName?: string
   }>
   getUsbDebugStatus(): Promise<{ usbDebugConnected: boolean }>
   requestScreenRecording(): Promise<{ granted: boolean; screenRecordEnabled?: boolean; screenCaptureActive?: boolean }>
@@ -221,6 +223,8 @@ export async function getNativeBackgroundStatus() {
       hasUsageAccess: false,
       running: false,
       ignoringBatteryOptimizations: true,
+      appVersionCode: 0,
+      appVersionName: '',
     }
   }
   try {
@@ -241,6 +245,8 @@ export async function getNativeBackgroundStatus() {
       hasUsageAccess: false,
       running: false,
       ignoringBatteryOptimizations: false,
+      appVersionCode: 0,
+      appVersionName: '',
     }
   }
 }

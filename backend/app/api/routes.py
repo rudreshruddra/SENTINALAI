@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
 from uuid import uuid4
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -18,7 +18,7 @@ from app.services.ai import AIService
 from app.services.face import compute_face_signature, is_same_face
 from app.services.notify import record_event
 from app.services.realtime import hub
-from app.services.vault import save_vault_blob
+from app.services.vault import read_vault_blob, save_vault_blob
 
 router = APIRouter()
 HEARTBEAT_SECONDS = 20
@@ -40,13 +40,44 @@ def profile_for(db: Session, user: User) -> UserProfile:
 def me(user: User = Depends(current_user), db: Session = Depends(get_db)):
     profile = profile_for(db, user)
     phone_val = user.verified_phone or profile.phone or ""
+    avatar_persisted = False
+    if profile.avatar_path:
+        clean_rel = profile.avatar_path.lstrip("/")
+        if clean_rel.startswith("uploads/"):
+            disk_candidate = (BACKEND_DIR / clean_rel).resolve()
+            if disk_candidate.is_file():
+                avatar_persisted = True
+        if not avatar_persisted and read_vault_blob(db, profile.avatar_path) is not None:
+            avatar_persisted = True
+    if not avatar_persisted and read_vault_blob(db, f"owner-angle:{user.id}:0") is not None:
+        avatar_persisted = True
     return {"id": user.id, "email": user.email, "full_name": user.full_name, "is_admin": bool(user.is_admin),
             "email_verified": bool(user.email_verified), "phone_verified": bool(user.phone_verified),
             "verified_phone": user.verified_phone or "",
             "has_local_password": bool(getattr(user, "has_local_password", True)),
             "created_at": user.created_at,
             "last_login_at": user.last_login_at, "phone": phone_val, "location_label": profile.location_label,
-            "avatar_path": profile.avatar_path, "emergency_mode": profile.emergency_mode}
+            "avatar_path": profile.avatar_path, "avatar_persisted": avatar_persisted, "emergency_mode": profile.emergency_mode}
+
+@router.get("/me/avatar")
+def get_my_avatar(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Serve the user's persisted profile photo from disk or PostgreSQL MediaVaultBlob."""
+    profile = profile_for(db, user)
+    if profile.avatar_path:
+        clean_rel = profile.avatar_path.lstrip("/")
+        if clean_rel.startswith("uploads/"):
+            disk_candidate = (BACKEND_DIR / clean_rel).resolve()
+            if str(disk_candidate).startswith(str(UPLOAD_DIR.resolve())) and disk_candidate.is_file():
+                return Response(content=disk_candidate.read_bytes(), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+        found = read_vault_blob(db, profile.avatar_path)
+        if found:
+            data, ct = found
+            return Response(content=data, media_type=ct or "image/jpeg", headers={"Cache-Control": "private, no-store"})
+    fallback = read_vault_blob(db, f"owner-angle:{user.id}:0")
+    if fallback:
+        data, ct = fallback
+        return Response(content=data, media_type=ct or "image/jpeg", headers={"Cache-Control": "private, no-store"})
+    raise HTTPException(404, "Profile photo not saved in Vault yet")
 @router.put("/me")
 def update_me(body: ProfileIn, x_device_id: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
     require_trusted_device_for_profile_edit(db, user, x_device_id)
