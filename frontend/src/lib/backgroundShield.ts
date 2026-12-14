@@ -22,6 +22,7 @@ type SentinelBackgroundNative = {
     screenRecordSeconds?: number
     screenCaptureActive?: boolean
     lastScreenRecordStatus?: string
+    lastFaceCheckStatus?: string
     monitorCamera?: string
     hasUsageAccess: boolean
     usbDebugConnected?: boolean
@@ -36,6 +37,7 @@ type SentinelBackgroundNative = {
     screenRecordSeconds?: number
     screenCaptureActive?: boolean
     lastScreenRecordStatus?: string
+    lastFaceCheckStatus?: string
     monitorCamera?: string
     hasUsageAccess: boolean
     usbDebugConnected?: boolean
@@ -219,6 +221,7 @@ export async function getNativeBackgroundStatus() {
       screenRecordEnabled: p.screenRecordEnabled,
       screenCaptureActive: false,
       lastScreenRecordStatus: '',
+      lastFaceCheckStatus: '',
       monitorCamera: p.monitorCamera,
       hasUsageAccess: false,
       running: false,
@@ -241,6 +244,7 @@ export async function getNativeBackgroundStatus() {
       screenRecordEnabled: p.screenRecordEnabled,
       screenCaptureActive: false,
       lastScreenRecordStatus: '',
+      lastFaceCheckStatus: '',
       monitorCamera: p.monitorCamera,
       hasUsageAccess: false,
       running: false,

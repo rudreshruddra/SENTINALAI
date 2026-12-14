@@ -118,6 +118,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("monitorCamera", monitorCamera != null ? monitorCamera : "front");
         ret.put("screenCaptureActive", SentinelGuardService.activeProjection != null || SentinelGuardService.projectionResultData != null);
         ret.put("lastScreenRecordStatus", SentinelGuardService.lastScreenRecordStatus != null ? SentinelGuardService.lastScreenRecordStatus : "");
+        ret.put("lastFaceCheckStatus", SentinelGuardService.lastFaceCheckStatus != null ? SentinelGuardService.lastFaceCheckStatus : "");
         ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
         ret.put("usbDebugConnected", isUsbDebugConnected(ctx));
         ret.put("running", started);
@@ -155,6 +156,7 @@ public class SentinelBackgroundPlugin extends Plugin {
         ret.put("monitorCamera", prefs.getString(SentinelGuardService.KEY_MONITOR_CAMERA, "front"));
         ret.put("screenCaptureActive", SentinelGuardService.activeProjection != null || SentinelGuardService.projectionResultData != null);
         ret.put("lastScreenRecordStatus", SentinelGuardService.lastScreenRecordStatus != null ? SentinelGuardService.lastScreenRecordStatus : "");
+        ret.put("lastFaceCheckStatus", SentinelGuardService.lastFaceCheckStatus != null ? SentinelGuardService.lastFaceCheckStatus : "");
         ret.put("hasUsageAccess", SentinelGuardService.hasUsageStatsPermission(ctx));
         ret.put("usbDebugConnected", isUsbDebugConnected(ctx));
         ret.put("running", SentinelGuardService.isRunning);

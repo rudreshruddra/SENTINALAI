@@ -168,24 +168,39 @@ export function DeviceGuard() {
     ignoringBatteryOptimizations: boolean
     hasUsageAccess: boolean
     screenCaptureActive: boolean
+    lastScreenRecordStatus: string
+    lastFaceCheckStatus: string
   }>({
     native: isAndroidNativeApp(),
     running: false,
     ignoringBatteryOptimizations: true,
     hasUsageAccess: false,
     screenCaptureActive: false,
+    lastScreenRecordStatus: '',
+    lastFaceCheckStatus: '',
   })
 
-  useEffect(() => {
-    void getNativeBackgroundStatus().then((st) => {
-      setBgStatus({
-        native: st.native,
-        running: st.running,
-        ignoringBatteryOptimizations: st.ignoringBatteryOptimizations,
-        hasUsageAccess: st.hasUsageAccess,
-        screenCaptureActive: Boolean(st.screenCaptureActive),
-      })
+  const refreshBgStatus = async () => {
+    const st = await getNativeBackgroundStatus()
+    setBgStatus({
+      native: st.native,
+      running: st.running,
+      ignoringBatteryOptimizations: st.ignoringBatteryOptimizations,
+      hasUsageAccess: st.hasUsageAccess,
+      screenCaptureActive: Boolean(st.screenCaptureActive),
+      lastScreenRecordStatus: String(st.lastScreenRecordStatus || ''),
+      lastFaceCheckStatus: String(st.lastFaceCheckStatus || ''),
     })
+    return st
+  }
+
+  useEffect(() => {
+    void refreshBgStatus()
+    if (!isAndroidNativeApp()) return
+    const timer = window.setInterval(() => {
+      void refreshBgStatus()
+    }, 5000)
+    return () => window.clearInterval(timer)
   }, [])
 
   const updatePersistentShield = async (patch: Partial<PersistentShieldPrefs>) => {
@@ -194,14 +209,7 @@ export function DeviceGuard() {
     }
     const next = await saveAndApplyShieldPrefs(patch)
     setShieldPrefs(next)
-    const st = await getNativeBackgroundStatus()
-    setBgStatus({
-      native: st.native,
-      running: st.running,
-      ignoringBatteryOptimizations: st.ignoringBatteryOptimizations,
-      hasUsageAccess: st.hasUsageAccess,
-      screenCaptureActive: Boolean(st.screenCaptureActive),
-    })
+    await refreshBgStatus()
     setFeedback({
       kind: 'ok',
       text: 'Persistent 24/7 protection settings saved permanently — stays ON until you disable it.',
@@ -234,8 +242,7 @@ export function DeviceGuard() {
     } else {
       await disableAndroidScreenRecording()
       setShieldPrefs((p) => ({ ...p, screenRecordEnabled: false }))
-      const st = await getNativeBackgroundStatus()
-      setBgStatus((prev) => ({ ...prev, screenCaptureActive: Boolean(st.screenCaptureActive) }))
+      await refreshBgStatus()
       if (draft) {
         saveSettings.mutate({ ...draft, screen_record_enabled: false })
       }
@@ -1277,9 +1284,14 @@ export function DeviceGuard() {
                   Tap to Activate Screen Recording Permission (Choose Entire Screen)
                 </button>
               )}
-              {bgStatus.native && Boolean((bgStatus as { lastScreenRecordStatus?: string }).lastScreenRecordStatus) && (
+              {bgStatus.native && Boolean(bgStatus.lastFaceCheckStatus) && (
+                <p className="rounded-md border border-lime/30 bg-lime/10 px-2.5 py-1.5 text-[11px] text-lime">
+                  Last Live Face Check: {bgStatus.lastFaceCheckStatus}
+                </p>
+              )}
+              {bgStatus.native && Boolean(bgStatus.lastScreenRecordStatus) && (
                 <p className="rounded-md border border-cyan/30 bg-cyan/10 px-2.5 py-1.5 text-[11px] text-cyan">
-                  Last Screen Recording: {(bgStatus as { lastScreenRecordStatus?: string }).lastScreenRecordStatus}
+                  Last Screen Recording: {bgStatus.lastScreenRecordStatus}
                 </p>
               )}
               {bgStatus.native && (
