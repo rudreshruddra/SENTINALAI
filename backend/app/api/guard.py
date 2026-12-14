@@ -2072,6 +2072,8 @@ async def record_device_monitor_screenshot(
         "high",
         f"Captured full-phone screen snapshot while '{app_name}' ({package_name or 'android'}) was open.",
         background=background,
+        email=guard.email_alerts,
+        attachments=[(fname, content, content_type)] if len(content) <= 3_500_000 else None,
         extra={
             "incident_id": inc.id,
             "unknown_person_id": person.id if person else None,

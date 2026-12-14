@@ -90,34 +90,51 @@ def send_email_detailed(to: list[str] | str, subject: str, html_body: str, text_
 
     # 1. Brevo HTTPS Email API (works reliably on Render Free Plan without SMTP port blocks)
     if settings.brevo_api_key and settings.effective_from:
-        try:
-            sender_name, sender_email = _parse_sender(from_raw, settings.app_name)
-            payload: dict = {
-                "sender": {"name": sender_name, "email": sender_email},
-                "to": [{"email": r} for r in recipients],
-                "subject": full_subject,
-                "htmlContent": html_body,
-                "textContent": text_body,
-            }
-            if attachments:
-                payload["attachment"] = [
-                    {"name": fn, "content": base64.b64encode(data).decode("ascii")}
-                    for fn, data, _ in attachments
-                ]
-            resp = httpx.post(
-                "https://api.brevo.com/v3/smtp/email",
-                headers={"api-key": settings.brevo_api_key, "Content-Type": "application/json"},
-                json=payload,
-                timeout=15.0,
-            )
-            if 200 <= resp.status_code < 300:
-                logger.info("Brevo email '%s' sent to %s", subject, recipients)
-                return True, "sent"
-            last_error = f"Mail provider rejected delivery ({resp.status_code}): {resp.text[:160]}"
-            logger.error("Brevo email failed (%s): %s", resp.status_code, resp.text[:300])
-        except Exception as error:
-            last_error = f"Mail provider request failed: {error}"
-            logger.error("Brevo delivery error for '%s': %s", subject, error)
+        sender_name, sender_email = _parse_sender(from_raw, settings.app_name)
+        # Attempt 1: full attachments (up to ~7 MB raw -> ~9.5 MB Base64); Attempt 2: small images only; Attempt 3: text + map link only
+        attempt_plans: list[list[tuple[str, bytes, str]] | None] = []
+        if attachments:
+            total_raw = sum(len(d) for _, d, _ in attachments)
+            if total_raw <= 7_000_000:
+                attempt_plans.append(attachments)
+            small_imgs = [(fn, d, ct) for fn, d, ct in attachments if ct.startswith("image/") and len(d) <= 3_500_000]
+            if small_imgs and small_imgs != attachments:
+                attempt_plans.append(small_imgs)
+            attempt_plans.append(None)
+        else:
+            attempt_plans.append(None)
+
+        for plan_atts in attempt_plans:
+            try:
+                payload: dict = {
+                    "sender": {"name": sender_name, "email": sender_email},
+                    "to": [{"email": r} for r in recipients],
+                    "subject": full_subject,
+                    "htmlContent": html_body,
+                    "textContent": text_body,
+                }
+                if plan_atts:
+                    payload["attachment"] = [
+                        {"name": fn, "content": base64.b64encode(data).decode("ascii")}
+                        for fn, data, _ in plan_atts
+                    ]
+                resp = httpx.post(
+                    "https://api.brevo.com/v3/smtp/email",
+                    headers={"api-key": settings.brevo_api_key, "Content-Type": "application/json"},
+                    json=payload,
+                    timeout=httpx.Timeout(45.0, connect=10.0),
+                )
+                if 200 <= resp.status_code < 300:
+                    logger.info("Brevo email '%s' sent to %s (attachments=%d)", subject, recipients, len(plan_atts or []))
+                    return True, "sent"
+                last_error = f"Mail provider rejected delivery ({resp.status_code}): {resp.text[:160]}"
+                logger.error("Brevo email failed (%s, atts=%d): %s", resp.status_code, len(plan_atts or []), resp.text[:300])
+                # Do not retry if auth/quota error (401/402/403/429)
+                if resp.status_code in {401, 402, 403, 429}:
+                    break
+            except Exception as error:
+                last_error = f"Mail provider request failed: {error}"
+                logger.error("Brevo delivery error for '%s' (atts=%d): %s", subject, len(plan_atts or []), error)
 
     # 2. Resend HTTPS Email API
     if settings.resend_api_key:
