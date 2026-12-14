@@ -1204,9 +1204,9 @@ export function DeviceGuard() {
               </div>
               <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
                 <span>
-                  <strong className="text-amber-300">Whole-Phone Screen Recording (All Apps &amp; Sleep)</strong>
+                  <strong className="text-amber-300">Whole-Phone Screen Recording (All Apps &amp; Background)</strong>
                   <span className="block text-[11px] text-slate-400">
-                    Records the entire mobile screen across any app whenever an unauthorized person is detected (or on wake/unlock while ZolGuard is closed).
+                    Stays silently armed (never records Owner). When an unauthorized person is detected — inside or outside ZolGuard — records whole-phone MP4 clips, saves them to Evidence &amp; Map, and emails both the video &amp; intruder face photo to Gmail.
                   </span>
                 </span>
                 <input
@@ -1216,6 +1216,28 @@ export function DeviceGuard() {
                   onChange={(e) => void toggleNonOwnerScreenRecording(e.target.checked)}
                 />
               </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
+                <span>
+                  <strong className="text-white">Intruder Clip Duration (Auto-Repeats While Active)</strong>
+                  <span className="block text-[11px] text-slate-400">
+                    Each clip uploads &amp; emails to Gmail immediately, then records the next clip if the intruder stays on the phone.
+                  </span>
+                </span>
+                <select
+                  aria-label="Intruder Clip Duration"
+                  value={shieldPrefs.screenRecordSeconds ?? 30}
+                  onChange={(e) =>
+                    void updatePersistentShield({
+                      screenRecordSeconds: Number(e.target.value) as 15 | 30 | 60,
+                    })
+                  }
+                  className="rounded-md border border-white/15 bg-ink px-2.5 py-1.5 text-xs text-amber-300"
+                >
+                  <option value={15}>15 seconds (fast email)</option>
+                  <option value={30}>30 seconds (recommended)</option>
+                  <option value={60}>60 seconds (extended clip)</option>
+                </select>
+              </div>
               <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
                 <span>
                   <strong className="text-cyan">Auto-Screenshot Mobile Screen (Non-Owner)</strong>

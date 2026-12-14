@@ -1226,18 +1226,61 @@ def list_incidents(user: User = Depends(current_user), db: Session = Depends(get
     return [incident_payload(item) for item in items]
 
 @router.get("/incidents/{incident_id}/evidence")
-def incident_evidence(incident_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def incident_evidence(
+    incident_id: int,
+    range_header: str | None = Header(default=None, alias="Range"),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     item = db.get(IntrusionIncident, incident_id)
     if not item or (item.user_id != user.id and not user.is_admin) or not item.evidence_file:
         raise HTTPException(404, "Evidence not found")
     path = evidence_path(item)
+    data: bytes | None = None
+    media_type = item.content_type or "application/octet-stream"
     if path.exists():
-        return FileResponse(path, media_type=item.content_type, headers={"Cache-Control": "private, no-store"})
-    found = read_vault_blob(db, f"evidence:{item.evidence_file}")
-    if found:
-        data, ct = found
-        return Response(content=data, media_type=item.content_type or ct, headers={"Cache-Control": "private, no-store"})
-    raise HTTPException(404, "Evidence file is no longer available")
+        if not range_header:
+            return FileResponse(path, media_type=media_type, headers={"Cache-Control": "private, no-store", "Accept-Ranges": "bytes"})
+        data = path.read_bytes()
+    else:
+        found = read_vault_blob(db, f"evidence:{item.evidence_file}")
+        if found:
+            data, ct = found
+            media_type = item.content_type or ct or media_type
+    if data is None:
+        raise HTTPException(404, "Evidence file is no longer available")
+    total = len(data)
+    if range_header and range_header.startswith("bytes="):
+        spec = range_header.replace("bytes=", "", 1).split(",")[0].strip()
+        start_s, _, end_s = spec.partition("-")
+        try:
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else total - 1
+        except ValueError:
+            start, end = 0, total - 1
+        start = max(0, min(start, max(0, total - 1)))
+        end = max(start, min(end, max(0, total - 1)))
+        chunk = data[start : end + 1]
+        return Response(
+            content=chunk,
+            status_code=206,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, no-store",
+                "Accept-Ranges": "bytes",
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(len(chunk)),
+            },
+        )
+    return Response(
+        content=data,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(total),
+        },
+    )
 
 @router.post("/incidents/{incident_id}/review")
 def review_incident(incident_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
@@ -1587,6 +1630,8 @@ async def record_device_monitor_snapshot(
         f"Live Device Monitor detected an unrecognized face while '{app_name}' ({package_name or 'android'}) was open on {device_label}{loc_str}. Saved to Evidence & Map.",
         background=background,
         email=guard.email_alerts,
+        attachments=[(fname, content, "image/jpeg")],
+        action="Open Evidence & Map in ZolGuard to review the captured intruder photo and location.",
         extra={
             "incident_id": inc.id,
             "unknown_person_id": person.id,
@@ -1611,6 +1656,7 @@ async def record_device_monitor_video(
     background: BackgroundTasks,
     file: UploadFile = File(...),
     unknown_person_id: int = Form(0),
+    face_incident_id: int = Form(0),
     app_name: str = Form("Screen Activity"),
     package_name: str = Form(""),
     device_label: str = Form("Android Device"),
@@ -1619,8 +1665,9 @@ async def record_device_monitor_video(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """Receives a background screen-recording or camera video captured while a non-owner was using the phone,
-    and stores it inside that Unknown User's folder under Videos."""
+    """Receives a background whole-phone screen recording captured while a non-owner was using the phone,
+    saves it to Evidence & Map (PostgreSQL MediaVaultBlob + disk), and emails both the video and
+    matching intruder face photo to the owner's Gmail."""
     if not _owner_setup_complete(db, user):
         return {"ok": True, "setup_complete": False}
     content = await file.read()
@@ -1635,11 +1682,11 @@ async def record_device_monitor_video(
     if person and person.user_id != user.id:
         person = None
     if not person:
-        # Attach to most recent unknown person for this user if ID omitted
         person = db.scalar(
             select(UnknownPerson).where(UnknownPerson.user_id == user.id).order_by(UnknownPerson.last_seen_at.desc())
         )
 
+    latitude, longitude = _best_gps_for_user(db, user, latitude, longitude)
     ev_dir = Path(get_settings().evidence_dir)
     ev_dir.mkdir(parents=True, exist_ok=True)
     fname = f"screenrec-{user.id}-{uuid4().hex[:10]}.{ext}"
@@ -1664,17 +1711,47 @@ async def record_device_monitor_video(
     db.commit()
     db.refresh(inc)
 
+    # Pair recorded MP4 video with the matching captured intruder face photo in the Gmail alert
+    email_attachments: list[tuple[str, bytes, str]] = []
+    if len(content) <= 14_000_000:
+        email_attachments.append((fname, content, content_type))
+    face_inc: IntrusionIncident | None = db.get(IntrusionIncident, face_incident_id) if face_incident_id else None
+    if not face_inc or face_inc.user_id != user.id or face_inc.kind != "photo":
+        face_inc = db.scalar(
+            select(IntrusionIncident)
+            .where(IntrusionIncident.user_id == user.id, IntrusionIncident.kind == "photo", IntrusionIncident.evidence_file != "")
+            .order_by(IntrusionIncident.created_at.desc())
+            .limit(1)
+        )
+    if face_inc and face_inc.evidence_file:
+        face_bytes: bytes | None = None
+        face_ct = face_inc.content_type or "image/jpeg"
+        fp = evidence_path(face_inc)
+        if fp.exists():
+            face_bytes = fp.read_bytes()
+        else:
+            found_face = read_vault_blob(db, f"evidence:{face_inc.evidence_file}")
+            if found_face:
+                face_bytes, face_ct = found_face
+        if face_bytes and len(face_bytes) <= 4_000_000:
+            email_attachments.append((f"intruder-face-{face_inc.id}.jpg", face_bytes, face_ct))
+
     who = person.label if person else "Non-Owner"
+    loc_str = f" · GPS: {latitude}, {longitude}" if (latitude and longitude) else ""
     guard = guard_for(db, user)
     await record_event(
         db,
         user,
-        f"Screen Recording Saved ({who}) · {app_name}",
+        f"Intruder Screen Video Proof ({who}) · {app_name}",
         "high",
-        f"Saved background screen activity video for {who} while using {app_name} ({package_name or 'android'}) on {device_label}.",
+        f"Recorded background mobile screen activity video for {who} while using {app_name} ({package_name or 'android'}) on {device_label}{loc_str}. Both the video and captured face photo are saved in Evidence & Map.",
         background=background,
+        email=guard.email_alerts,
+        attachments=email_attachments or None,
+        action="Open Evidence & Map in ZolGuard to play the screen recording and inspect the captured intruder photo.",
         extra={
             "incident_id": inc.id,
+            "face_incident_id": face_inc.id if face_inc else None,
             "unknown_person_id": person.id if person else None,
             "stealth": bool(guard.stealth_non_owner),
             "alarm_triggered": False,

@@ -82,6 +82,7 @@ public class SentinelGuardService extends Service {
     public static final String KEY_AUTO_GPS_INTRUDER = "auto_gps_intruder";
     public static final String KEY_LIVE_APP_MONITOR = "live_app_monitor";
     public static final String KEY_SCREEN_RECORD_ENABLED = "screen_record_enabled";
+    public static final String KEY_SCREEN_RECORD_SECONDS = "screen_record_seconds";
     public static final String KEY_AUTO_SCREENSHOT = "auto_screenshot";
     public static final String KEY_MONITOR_CAMERA = "monitor_camera";
     public static final String KEY_API_BASE = "api_base";
@@ -94,8 +95,8 @@ public class SentinelGuardService extends Service {
     private static final int NOTIFICATION_ID = 4041;
     private static final long GPS_INTERVAL_MS = 60_000L;
     private static final long APP_POLL_INTERVAL_MS = 15_000L;
-    private static final long MIN_FACE_CAPTURE_GAP_MS = 45_000L;
-    private static final long MIN_SCREEN_RECORD_GAP_MS = 60_000L;
+    private static final long MIN_FACE_CAPTURE_GAP_MS = 35_000L;
+    private static final long MIN_SCREEN_RECORD_GAP_MS = 8_000L;
 
     public static volatile boolean isRunning = false;
     public static volatile int projectionResultCode = 0;
@@ -104,6 +105,7 @@ public class SentinelGuardService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService mediaExecutor = Executors.newSingleThreadExecutor();
     private HandlerThread cameraThread;
     private Handler cameraHandler;
     private String lastReportedPackage = "";
@@ -176,7 +178,7 @@ public class SentinelGuardService extends Service {
             IntentFilter filter = new IntentFilter();
             filter.addAction(Intent.ACTION_USER_PRESENT);
             filter.addAction(Intent.ACTION_SCREEN_ON);
-            registerReceiver(unlockReceiver, filter);
+            ContextCompat.registerReceiver(this, unlockReceiver, filter, ContextCompat.RECEIVER_EXPORTED);
         } catch (Exception ignored) {
         }
     }
@@ -242,14 +244,13 @@ public class SentinelGuardService extends Service {
                 tryBackgroundFaceCapture("Manual Check (" + currentAppLabel + ")", currentAppPkg);
             });
         } else if (ACTION_TEST_SCREEN_RECORD.equals(action)) {
-            executor.execute(() -> {
-                acquireBriefWakeLock(16_000L);
+            mediaExecutor.execute(() -> {
+                acquireBriefWakeLock(25_000L);
                 try { Thread.sleep(2200L); } catch (InterruptedException ignored) {}
                 lastScreenRecordMs = 0L;
                 String lbl = (currentAppPkg != null && !currentAppPkg.equals(getPackageName())) ? currentAppLabel : "Mobile Screen";
                 String pkg = currentAppPkg != null ? currentAppPkg : getPackageName();
-                captureWholeScreenScreenshot(0, lbl, pkg);
-                tryRecordNonOwnerScreenClip(0, lbl, pkg, 8000L);
+                tryRecordNonOwnerScreenClip(0, 0, lbl, pkg, 8000L);
             });
         }
         return START_STICKY;
@@ -266,6 +267,8 @@ public class SentinelGuardService extends Service {
                     @Override
                     public void onStop() {
                         activeProjection = null;
+                        projectionResultData = null;
+                        projectionResultCode = 0;
                     }
                 }, handler);
                 activeProjection = mp;
@@ -301,6 +304,7 @@ public class SentinelGuardService extends Service {
             cameraThread.quitSafely();
         }
         executor.shutdownNow();
+        mediaExecutor.shutdownNow();
         super.onDestroy();
     }
 
@@ -780,15 +784,25 @@ public class SentinelGuardService extends Service {
                 JSONObject res = new JSONObject(body);
                 boolean isNonOwner = res.optBoolean("is_non_owner", false);
                 int unknownPersonId = res.optInt("unknown_person_id", 0);
-                boolean wantScreenshot = prefs.getBoolean(KEY_AUTO_SCREENSHOT, true) || prefs.getBoolean(KEY_SCREEN_RECORD_ENABLED, false);
+                int faceIncidentId = res.optInt("incident_id", 0);
                 boolean wantScreenRecord = prefs.getBoolean(KEY_SCREEN_RECORD_ENABLED, false);
-                // Capture full-phone screenshot & screen recording across whichever app is open when a non-owner uses the phone
-                if (isNonOwner && unknownPersonId > 0) {
-                    if (wantScreenshot) {
-                        captureWholeScreenScreenshot(unknownPersonId, appName, pkgName);
-                    }
-                    if (wantScreenRecord) {
-                        tryRecordNonOwnerScreenClip(unknownPersonId, appName, pkgName, 9000L);
+                boolean wantScreenshot = prefs.getBoolean(KEY_AUTO_SCREENSHOT, true);
+                int clipSeconds = prefs.getInt(KEY_SCREEN_RECORD_SECONDS, 30);
+                if (clipSeconds != 15 && clipSeconds != 30 && clipSeconds != 60) {
+                    clipSeconds = 30;
+                }
+                long clipDurationMs = clipSeconds * 1000L;
+                // On Android 14–16, MediaProjection cannot be reused after releasing a VirtualDisplay;
+                // prioritize full-screen MP4 video recording when enabled, otherwise capture a screenshot.
+                if (isNonOwner) {
+                    if (wantScreenRecord && (activeProjection != null || projectionResultData != null)) {
+                        mediaExecutor.execute(() ->
+                                tryRecordNonOwnerScreenClip(unknownPersonId, faceIncidentId, appName, pkgName, clipDurationMs)
+                        );
+                    } else if (wantScreenshot && (activeProjection != null || projectionResultData != null)) {
+                        mediaExecutor.execute(() ->
+                                captureWholeScreenScreenshot(unknownPersonId, appName, pkgName)
+                        );
                     }
                 }
             }
@@ -904,12 +918,14 @@ public class SentinelGuardService extends Service {
         }
     }
 
-    private void tryRecordNonOwnerScreenClip(int unknownPersonId, String appName, String pkgName, long durationMs) {
+    private void tryRecordNonOwnerScreenClip(int unknownPersonId, int faceIncidentId, String appName, String pkgName, long durationMs) {
         long nowMs = System.currentTimeMillis();
         if (isScreenRecording || (nowMs - lastScreenRecordMs < MIN_SCREEN_RECORD_GAP_MS)) return;
         initMediaProjectionIfAvailable();
         if (activeProjection == null) return;
 
+        long targetMs = Math.max(5_000L, Math.min(durationMs, 60_000L));
+        acquireBriefWakeLock(targetMs + 25_000L);
         isScreenRecording = true;
         lastScreenRecordMs = nowMs;
         File outFile = new File(getCacheDir(), "non-owner-screen-" + System.currentTimeMillis() + ".mp4");
@@ -922,14 +938,16 @@ public class SentinelGuardService extends Service {
             int width = Math.max(320, (Math.round(rawW * scale) / 16) * 16);
             int height = Math.max(480, (Math.round(rawH * scale) / 16) * 16);
             int dpi = getResources().getDisplayMetrics().densityDpi;
+            int bitRate = targetMs >= 55_000L ? 650_000 : (targetMs >= 25_000L ? 850_000 : 1_000_000);
+            int fps = targetMs >= 55_000L ? 10 : (targetMs >= 25_000L ? 12 : 15);
             recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? new MediaRecorder(this) : new MediaRecorder();
             recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             recorder.setOutputFile(outFile.getAbsolutePath());
             recorder.setVideoSize(width, height);
             recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
-            recorder.setVideoEncodingBitRate(1_200_000);
-            recorder.setVideoFrameRate(15);
+            recorder.setVideoEncodingBitRate(bitRate);
+            recorder.setVideoFrameRate(fps);
             recorder.prepare();
 
             vDisplay = activeProjection.createVirtualDisplay(
@@ -943,7 +961,15 @@ public class SentinelGuardService extends Service {
                     null
             );
             recorder.start();
-            Thread.sleep(Math.max(3000L, Math.min(durationMs, 15000L)));
+            long elapsed = 0L;
+            while (elapsed < targetMs) {
+                Thread.sleep(500L);
+                elapsed += 500L;
+                // Stop gracefully if screen locks or projection is revoked, preserving recorded footage
+                if (activeProjection == null || !isScreenUnlocked()) {
+                    break;
+                }
+            }
             recorder.stop();
         } catch (Exception ignored) {
         } finally {
@@ -956,10 +982,11 @@ public class SentinelGuardService extends Service {
             } catch (Exception ignored) {
             }
             isScreenRecording = false;
+            lastScreenRecordMs = System.currentTimeMillis();
         }
 
         if (outFile.exists() && outFile.length() > 1000) {
-            uploadScreenVideo(outFile, unknownPersonId, appName, pkgName);
+            uploadScreenVideo(outFile, unknownPersonId, faceIncidentId, appName, pkgName);
         }
         // Clean temporary cache file
         try {
@@ -968,7 +995,7 @@ public class SentinelGuardService extends Service {
         }
     }
 
-    private void uploadScreenVideo(File videoFile, int unknownPersonId, String appName, String pkgName) {
+    private void uploadScreenVideo(File videoFile, int unknownPersonId, int faceIncidentId, String appName, String pkgName) {
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             String apiBase = prefs.getString(KEY_API_BASE, "");
@@ -995,13 +1022,14 @@ public class SentinelGuardService extends Service {
             HttpURLConnection conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(15000);
-            conn.setReadTimeout(20000);
+            conn.setReadTimeout(45000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Authorization", "Bearer " + token);
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
 
             try (OutputStream os = conn.getOutputStream()) {
                 writeFormField(os, boundary, "unknown_person_id", String.valueOf(unknownPersonId));
+                writeFormField(os, boundary, "face_incident_id", String.valueOf(faceIncidentId));
                 writeFormField(os, boundary, "app_name", appName);
                 writeFormField(os, boundary, "package_name", pkgName);
                 writeFormField(os, boundary, "device_label", devLabel);

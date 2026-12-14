@@ -8,6 +8,7 @@ type SentinelBackgroundNative = {
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
     screenRecordEnabled?: boolean
+    screenRecordSeconds?: 15 | 30 | 60
     autoScreenshot?: boolean
     monitorCamera?: 'front' | 'back' | 'both'
     apiBase: string
@@ -18,6 +19,7 @@ type SentinelBackgroundNative = {
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
     screenRecordEnabled?: boolean
+    screenRecordSeconds?: number
     screenCaptureActive?: boolean
     monitorCamera?: string
     hasUsageAccess: boolean
@@ -30,6 +32,7 @@ type SentinelBackgroundNative = {
     autoGpsOnIntruder: boolean
     liveAppMonitor: boolean
     screenRecordEnabled?: boolean
+    screenRecordSeconds?: number
     screenCaptureActive?: boolean
     monitorCamera?: string
     hasUsageAccess: boolean
@@ -56,6 +59,7 @@ export type PersistentShieldPrefs = {
   autoGpsOnIntruder: boolean
   liveAppMonitor: boolean
   screenRecordEnabled: boolean
+  screenRecordSeconds: 15 | 30 | 60
   autoScreenshot: boolean
   monitorCamera: 'front' | 'back' | 'both'
   updatedAt: string
@@ -90,6 +94,7 @@ const DEFAULT_PREFS: PersistentShieldPrefs = {
   autoGpsOnIntruder: true,
   liveAppMonitor: true,
   screenRecordEnabled: false,
+  screenRecordSeconds: 30,
   autoScreenshot: true,
   monitorCamera: 'front',
   updatedAt: '',
@@ -124,6 +129,8 @@ export function loadPersistentShieldPrefs(): PersistentShieldPrefs {
       autoGpsOnIntruder: typeof parsed.autoGpsOnIntruder === 'boolean' ? parsed.autoGpsOnIntruder : true,
       liveAppMonitor: typeof parsed.liveAppMonitor === 'boolean' ? parsed.liveAppMonitor : true,
       screenRecordEnabled: typeof parsed.screenRecordEnabled === 'boolean' ? parsed.screenRecordEnabled : false,
+      screenRecordSeconds:
+        parsed.screenRecordSeconds === 15 || parsed.screenRecordSeconds === 60 ? parsed.screenRecordSeconds : 30,
       autoScreenshot: typeof parsed.autoScreenshot === 'boolean' ? parsed.autoScreenshot : true,
       monitorCamera:
         parsed.monitorCamera === 'back' || parsed.monitorCamera === 'both' ? parsed.monitorCamera : 'front',
@@ -164,6 +171,7 @@ export async function syncNativeBackgroundService(prefs?: PersistentShieldPrefs,
       autoGpsOnIntruder: active.autoGpsOnIntruder,
       liveAppMonitor: active.liveAppMonitor,
       screenRecordEnabled: active.screenRecordEnabled,
+      screenRecordSeconds: active.screenRecordSeconds ?? 30,
       autoScreenshot: active.autoScreenshot ?? true,
       monitorCamera: active.monitorCamera,
       apiBase: API_BASE,
@@ -184,6 +192,7 @@ export async function stopNativeBackgroundService() {
       autoGpsOnIntruder: false,
       liveAppMonitor: false,
       screenRecordEnabled: false,
+      screenRecordSeconds: 30,
       autoScreenshot: false,
       monitorCamera: 'front',
       apiBase: API_BASE,

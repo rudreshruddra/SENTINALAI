@@ -3,6 +3,36 @@ import { useEffect, useState } from 'react'
 import { API_ORIGIN, getToken } from '../lib/api'
 
 const blobCache = new Map<string, string>()
+const MAX_BLOB_CACHE = 40
+
+export function clearSecureMediaCache() {
+  for (const url of blobCache.values()) {
+    try {
+      URL.revokeObjectURL(url)
+    } catch {
+      // ignore
+    }
+  }
+  blobCache.clear()
+}
+
+function cacheBlobUrl(key: string, objUrl: string) {
+  if (blobCache.size >= MAX_BLOB_CACHE) {
+    const oldestKey = blobCache.keys().next().value
+    if (oldestKey) {
+      const oldUrl = blobCache.get(oldestKey)
+      if (oldUrl) {
+        try {
+          URL.revokeObjectURL(oldUrl)
+        } catch {
+          // ignore
+        }
+      }
+      blobCache.delete(oldestKey)
+    }
+  }
+  blobCache.set(key, objUrl)
+}
 
 function resolveUrl(src: string): string {
   if (!src) return ''
@@ -12,7 +42,7 @@ function resolveUrl(src: string): string {
   return `${API_ORIGIN}${src.startsWith('/') ? '' : '/'}${src}`
 }
 
-function useAuthorizedBlobUrl(src?: string | null) {
+function useAuthorizedBlobUrl(src?: string | null, fallbackMime?: string) {
   const fullUrl = src ? resolveUrl(src) : ''
   const isDirect = fullUrl.startsWith('blob:') || fullUrl.startsWith('data:')
   const [displaySrc, setDisplaySrc] = useState<string>(() => (isDirect ? fullUrl : blobCache.get(fullUrl) || ''))
@@ -39,16 +69,21 @@ function useAuthorizedBlobUrl(src?: string | null) {
       .get<Blob>(fullUrl, {
         responseType: 'blob',
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        timeout: 20000,
+        timeout: 45000,
       })
-      .then(({ data }) => {
+      .then(({ data, headers }) => {
         if (!active) return
         if (!data || data.size === 0) {
           setFailed(true)
           return
         }
-        const objUrl = URL.createObjectURL(data)
-        blobCache.set(fullUrl, objUrl)
+        const serverMime = typeof headers?.['content-type'] === 'string' ? headers['content-type'].split(';')[0].trim() : ''
+        const typedBlob =
+          data.type && data.type !== 'application/octet-stream'
+            ? data
+            : new Blob([data], { type: serverMime || fallbackMime || 'application/octet-stream' })
+        const objUrl = URL.createObjectURL(typedBlob)
+        cacheBlobUrl(fullUrl, objUrl)
         setDisplaySrc(objUrl)
       })
       .catch(() => {
@@ -57,7 +92,7 @@ function useAuthorizedBlobUrl(src?: string | null) {
     return () => {
       active = false
     }
-  }, [fullUrl, isDirect])
+  }, [fullUrl, isDirect, fallbackMime])
 
   return { fullUrl, displaySrc, failed, setFailed }
 }
@@ -92,7 +127,7 @@ export function SecureVideo({
   className?: string
   fallback?: React.ReactNode
 }) {
-  const { fullUrl, displaySrc, failed, setFailed } = useAuthorizedBlobUrl(src)
+  const { fullUrl, displaySrc, failed, setFailed } = useAuthorizedBlobUrl(src, 'video/mp4')
   if (!fullUrl || failed) {
     return <>{fallback ?? null}</>
   }
