@@ -15,7 +15,7 @@ from app.core.config import BACKEND_DIR, get_settings
 from app.core.security import current_user, hash_password, verify_password
 from app.database import get_db
 from app.models import AccessGrant, AccessLog, Geofence, GuardSettings, IntrusionIncident, TrustedContact, UnknownPerson, User, UserBiometricCredential, UserProfile
-from app.services.face import check_face_readability, check_liveness_pair, compute_face_signature, face_similarity, is_same_face, match_face_gallery, parse_landmark_vector, stamp_geotag_on_image
+from app.services.face import check_face_readability, check_liveness_pair, compute_face_signature, face_similarity, is_same_face, match_face_gallery, parse_face_bbox, parse_landmark2d_vector, parse_landmark_vector, stamp_geotag_on_image
 from app.services.notify import record_event
 from app.services.vault import delete_vault_blob, read_vault_blob, save_vault_blob
 
@@ -139,10 +139,10 @@ def guard_payload(guard: GuardSettings) -> dict:
 
 def _check_not_owner_or_duplicate_face(db: Session, user: User, sig: str, *, exclude_grant_id: int | None = None) -> None:
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
-    if profile and match_face_gallery(sig, profile.face_signatures_json or "", profile.face_signature or "") >= 0.54:
+    if profile and match_face_gallery(sig, profile.face_signatures_json or "", profile.face_signature or "") >= 0.60:
         raise HTTPException(409, "Security conflict: This face matches the Owner/Admin face. An accessed user cannot have the same face as the Admin.")
     for admin_prof in db.scalars(select(UserProfile).join(User, User.id == UserProfile.user_id).where(User.is_admin == True)).all():  # noqa: E712
-        if match_face_gallery(sig, admin_prof.face_signatures_json or "", admin_prof.face_signature or "") >= 0.54:
+        if match_face_gallery(sig, admin_prof.face_signatures_json or "", admin_prof.face_signature or "") >= 0.60:
             raise HTTPException(409, "Security conflict: This face matches an Administrator face. Use the accessed person's own live face.")
     for other in db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id, AccessGrant.active == True)).all():  # noqa: E712
         if exclude_grant_id and other.id == exclude_grant_id:
@@ -174,22 +174,94 @@ def _best_gps_for_user(db: Session, user: User, lat: str, lon: str) -> tuple[str
     return "", ""
 
 
-def _authorized_face_match(db: Session, user: User, captured_sig: str) -> str | None:
-    """Returns 'Owner' or the authorised AccessGrant actor name if the face matches an allowed user."""
+def _is_sig_v4(raw_sig: str) -> bool:
+    if not raw_sig:
+        return False
+    try:
+        return json.loads(raw_sig).get("v") == 4
+    except Exception:
+        return False
+
+
+def _ensure_v4_owner_signatures(db: Session, user: User, profile: UserProfile) -> None:
+    """Lazily upgrade legacy v3 Owner face signatures to v4 using saved Vault / disk photos."""
+    if not profile or (_is_sig_v4(profile.face_signature or "")):
+        return
+    old_sigs: list[str] = []
+    try:
+        parsed = json.loads(profile.face_signatures_json or "[]")
+        if isinstance(parsed, list):
+            old_sigs = [s for s in parsed if isinstance(s, str)]
+    except Exception:
+        old_sigs = []
+    if not old_sigs and profile.face_signature:
+        old_sigs = [profile.face_signature]
+
+    new_sigs: list[str] = []
+    for idx in range(8):
+        found = read_vault_blob(db, f"owner-angle:{user.id}:{idx}")
+        if not found:
+            continue
+        lm_vec = None
+        lm2d_vec = None
+        if idx < len(old_sigs):
+            try:
+                old_obj = json.loads(old_sigs[idx])
+                if isinstance(old_obj.get("lm"), list):
+                    lm_vec = old_obj["lm"]
+                if isinstance(old_obj.get("lm2d"), list):
+                    lm2d_vec = old_obj["lm2d"]
+            except Exception:
+                pass
+        recomputed = compute_face_signature(found[0], lm_vec, lm2d_vec=lm2d_vec)
+        if _is_sig_v4(recomputed):
+            new_sigs.append(recomputed)
+
+    if not new_sigs and profile.avatar_path:
+        avatar_bytes: bytes | None = None
+        found = read_vault_blob(db, profile.avatar_path)
+        if found:
+            avatar_bytes = found[0]
+        else:
+            p = BACKEND_DIR / profile.avatar_path.lstrip("/")
+            if p.exists():
+                avatar_bytes = p.read_bytes()
+        if avatar_bytes:
+            lm_vec = None
+            try:
+                old_obj = json.loads(profile.face_signature or "{}")
+                if isinstance(old_obj.get("lm"), list):
+                    lm_vec = old_obj["lm"]
+            except Exception:
+                pass
+            recomputed = compute_face_signature(avatar_bytes, lm_vec)
+            if _is_sig_v4(recomputed):
+                new_sigs.append(recomputed)
+
+    if new_sigs:
+        profile.face_signature = new_sigs[0]
+        profile.face_signatures_json = json.dumps(new_sigs[:8])
+        db.commit()
+
+
+def _authorized_face_match(db: Session, user: User, captured_sig: str) -> tuple[str | None, float]:
+    """Returns ('Owner' or grant name, best_owner_score) if the face matches an allowed user."""
     if not captured_sig:
-        return None
+        return None, 0.0
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+    if profile:
+        _ensure_v4_owner_signatures(db, user, profile)
     owner_score = (
         match_face_gallery(captured_sig, profile.face_signatures_json or "", profile.face_signature or "")
         if profile
         else 0.0
     )
-    if owner_score >= 0.36:
-        return "Owner"
+    if owner_score >= 0.60:
+        return "Owner", owner_score
     for grant in active_grants(db, user):
-        if grant.face_signature and (is_same_face(captured_sig, grant.face_signature) or face_similarity(captured_sig, grant.face_signature) >= 0.42):
-            return grant.name
-    return None
+        if grant.face_signature and face_similarity(captured_sig, grant.face_signature) >= 0.62:
+            return grant.name, owner_score
+    return None, owner_score
 
 
 def match_or_create_unknown_person(
@@ -408,6 +480,8 @@ def disable_duress_pin(body: PasswordConfirmIn, x_zolguard_role: str | None = He
 async def upload_owner_face(
     file: UploadFile = File(...),
     landmarks_json: str = Form(""),
+    landmarks_2d_json: str = Form(""),
+    face_bbox: str = Form(""),
     x_device_id: str | None = Header(default=None),
     x_master_pin: str | None = Header(default=None),
     x_zolguard_role: str | None = Header(default=None),
@@ -427,7 +501,12 @@ async def upload_owner_face(
     data = await file.read()
     if not data or len(data) > 5_000_000:
         raise HTTPException(413, "Face photo must be under 5 MB.")
-    sig = compute_face_signature(data, parse_landmark_vector(landmarks_json))
+    sig = compute_face_signature(
+        data,
+        parse_landmark_vector(landmarks_json),
+        face_bbox=parse_face_bbox(face_bbox),
+        lm2d_vec=parse_landmark2d_vector(landmarks_2d_json),
+    )
     for grant in db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id, AccessGrant.active == True)).all():  # noqa: E712
         if grant.face_signature and is_same_face(sig, grant.face_signature):
             raise HTTPException(409, f"Security conflict: This face is already assigned to accessed user '{grant.name}'. Revoke them first or use the Owner's face.")
@@ -475,6 +554,8 @@ async def enroll_owner_face_pack(
     files: list[UploadFile] = File(...),
     liveness_frame: UploadFile | None = File(None),
     landmarks_json: str = Form("[]"),
+    landmarks_2d_json: str = Form("[]"),
+    face_bboxes_json: str = Form("[]"),
     angles_meta: str = Form("[]"),
     x_device_id: str | None = Header(default=None),
     x_master_pin: str | None = Header(default=None),
@@ -522,6 +603,18 @@ async def enroll_owner_face_pack(
     except Exception:
         lm_list = []
     try:
+        lm2d_list = json.loads(landmarks_2d_json or "[]")
+        if not isinstance(lm2d_list, list):
+            lm2d_list = []
+    except Exception:
+        lm2d_list = []
+    try:
+        bbox_list = json.loads(face_bboxes_json or "[]")
+        if not isinstance(bbox_list, list):
+            bbox_list = []
+    except Exception:
+        bbox_list = []
+    try:
         meta_in = json.loads(angles_meta or "[]")
         if not isinstance(meta_in, list):
             meta_in = []
@@ -536,7 +629,15 @@ async def enroll_owner_face_pack(
     for idx, (data, ct) in enumerate(raw_frames):
         raw_lm = lm_list[idx] if idx < len(lm_list) else None
         lm_vec = [round(float(v), 5) for v in raw_lm] if isinstance(raw_lm, list) and len(raw_lm) >= 12 else None
-        sig = compute_face_signature(data, lm_vec)
+        raw_lm2d = lm2d_list[idx] if idx < len(lm2d_list) else None
+        lm2d_vec = [round(float(v), 5) for v in raw_lm2d] if isinstance(raw_lm2d, list) and len(raw_lm2d) >= 8 else None
+        raw_bbox = bbox_list[idx] if idx < len(bbox_list) else None
+        bbox_tup = (
+            parse_face_bbox(",".join(str(v) for v in raw_bbox))
+            if isinstance(raw_bbox, list) and len(raw_bbox) == 4
+            else parse_face_bbox(raw_bbox if isinstance(raw_bbox, str) else None)
+        )
+        sig = compute_face_signature(data, lm_vec, face_bbox=bbox_tup, lm2d_vec=lm2d_vec)
         if not sig:
             continue
         for grant in active_user_grants:
@@ -1328,6 +1429,7 @@ def mark_incident_as_owner(
             if not profile:
                 profile = UserProfile(user_id=user.id)
                 db.add(profile)
+            _ensure_v4_owner_signatures(db, user, profile)
             try:
                 items = json.loads(profile.face_signatures_json or "[]")
                 if not isinstance(items, list):
@@ -1368,6 +1470,8 @@ async def upload_log_face(
     latitude: str = Form(""),
     longitude: str = Form(""),
     landmarks_json: str = Form(""),
+    landmarks_2d_json: str = Form(""),
+    face_bbox: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -1385,6 +1489,8 @@ async def upload_log_face(
     log.face_file = filename
     guard = guard_for(db, user)
     lm_vec = parse_landmark_vector(landmarks_json)
+    lm2d_vec = parse_landmark2d_vector(landmarks_2d_json)
+    bbox_tup = parse_face_bbox(face_bbox)
     mismatch = False
     owner_mismatch = False
     unreadable = False
@@ -1393,9 +1499,10 @@ async def upload_log_face(
     if log.outcome == "owner":
         profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
         if profile and (profile.face_signature or profile.face_signatures_json):
-            live_sig = compute_face_signature(data, lm_vec)
+            _ensure_v4_owner_signatures(db, user, profile)
+            live_sig = compute_face_signature(data, lm_vec, face_bbox=bbox_tup, lm2d_vec=lm2d_vec)
             similarity = match_face_gallery(live_sig, profile.face_signatures_json or "", profile.face_signature or "")
-            if similarity < 0.42:
+            if similarity < 0.58:
                 owner_mismatch = True
                 mismatch = True
                 pct = round(similarity * 100)
@@ -1633,13 +1740,16 @@ async def record_device_monitor_snapshot(
     latitude: str = Form(""),
     longitude: str = Form(""),
     landmarks_json: str = Form(""),
+    landmarks_2d_json: str = Form(""),
+    face_bbox: str = Form(""),
+    recent_apps: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     """Receives a live background front-camera face capture, compares against Owner + Active Grants,
     and saves non-owner faces into Unknown User 1..N folders + Evidence & Threats."""
     if not _owner_setup_complete(db, user):
-        return {"ok": True, "setup_complete": False, "is_owner": False, "is_non_owner": False, "saved_threat": False}
+        return {"ok": True, "setup_complete": False, "is_owner": False, "is_non_owner": False, "saved_threat": False, "owner_score": 0.0}
     content = await file.read()
     if not content or len(content) > MAX_EVIDENCE_BYTES:
         raise HTTPException(400, "Invalid snapshot image")
@@ -1647,14 +1757,26 @@ async def record_device_monitor_snapshot(
     readable, read_reason = check_face_readability(content)
     if not readable:
         # Ignore pitch-dark pocket / covered camera frames instead of raising false unknown-user threats
-        return {"ok": True, "unreadable": True, "reason": read_reason, "is_owner": False, "is_non_owner": False, "saved_threat": False}
+        return {"ok": True, "unreadable": True, "reason": read_reason, "is_owner": False, "is_non_owner": False, "saved_threat": False, "owner_score": 0.0}
 
-    captured_sig = compute_face_signature(content, parse_landmark_vector(landmarks_json))
-    authorized_actor = _authorized_face_match(db, user, captured_sig)
+    captured_sig = compute_face_signature(
+        content,
+        parse_landmark_vector(landmarks_json),
+        face_bbox=parse_face_bbox(face_bbox),
+        lm2d_vec=parse_landmark2d_vector(landmarks_2d_json),
+    )
+    authorized_actor, owner_score = _authorized_face_match(db, user, captured_sig)
     if authorized_actor:
-        return {"ok": True, "is_owner": True, "is_non_owner": False, "authorized_actor": authorized_actor, "saved_threat": False}
+        return {
+            "ok": True,
+            "is_owner": True,
+            "is_non_owner": False,
+            "authorized_actor": authorized_actor,
+            "saved_threat": False,
+            "owner_score": round(owner_score, 4),
+        }
 
-    # Non-owner face detected! Match or create Unknown User 1..N folder and stamp geotag details onto the JPEG
+    # Non-owner face detected! Match or create Unknown User 1..N folder and store clean capture + apps used
     latitude, longitude = _best_gps_for_user(db, user, latitude, longitude)
     ev_dir = Path(get_settings().evidence_dir)
     ev_dir.mkdir(parents=True, exist_ok=True)
@@ -1663,11 +1785,13 @@ async def record_device_monitor_snapshot(
     (ev_dir / fname).write_bytes(content)
     save_vault_blob(db, user.id, f"evidence:{fname}", content, "image/jpeg")
 
+    recent_clean = recent_apps.strip()
+    combined_app = f"{app_name} · Also used: {recent_clean}"[:120] if recent_clean else app_name[:120]
     inc = IntrusionIncident(
         user_id=user.id,
         unknown_person_id=person.id,
         kind="photo",
-        app_name=app_name[:120],
+        app_name=combined_app,
         attempts=1,
         evidence_file=fname,
         content_type="image/jpeg",
@@ -1682,13 +1806,14 @@ async def record_device_monitor_snapshot(
     db.refresh(inc)
 
     loc_str = f" · GPS: {latitude}, {longitude}" if (latitude and longitude) else ""
+    recent_str = f" Recent apps opened: {recent_clean}." if recent_clean else ""
     guard = guard_for(db, user)
     await record_event(
         db,
         user,
         f"Non-Owner Face Detected ({person.label}) Using {app_name}",
         "high",
-        f"Live Device Monitor detected an unrecognized face while '{app_name}' ({package_name or 'android'}) was open on {device_label}{loc_str}. Saved to Evidence & Map.",
+        f"Live Device Monitor detected an unrecognized face (owner match {round(owner_score * 100)}%) while '{app_name}' ({package_name or 'android'}) was open on {device_label}{loc_str}.{recent_str} Saved to Evidence & Map.",
         background=background,
         email=guard.email_alerts,
         attachments=[(fname, content, "image/jpeg")],
@@ -1697,6 +1822,7 @@ async def record_device_monitor_snapshot(
             "incident_id": inc.id,
             "unknown_person_id": person.id,
             "unknown_person_label": person.label,
+            "owner_score": round(owner_score, 4),
             "stealth": bool(guard.stealth_non_owner),
             "alarm_triggered": False,
         },
@@ -1709,6 +1835,7 @@ async def record_device_monitor_snapshot(
         "incident_id": inc.id,
         "unknown_person_id": person.id,
         "unknown_person_label": person.label,
+        "owner_score": round(owner_score, 4),
     }
 
 
@@ -1724,6 +1851,7 @@ async def record_device_monitor_video(
     latitude: str = Form(""),
     longitude: str = Form(""),
     landmarks_json: str = Form(""),
+    recent_apps: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -1755,11 +1883,13 @@ async def record_device_monitor_video(
     (ev_dir / fname).write_bytes(content)
     save_vault_blob(db, user.id, f"evidence:{fname}", content, content_type)
 
+    recent_clean = recent_apps.strip()
+    combined_app = f"{app_name} · Apps: {recent_clean}"[:120] if recent_clean else app_name[:120]
     inc = IntrusionIncident(
         user_id=user.id,
         unknown_person_id=person.id if person else None,
         kind="video",
-        app_name=app_name[:120],
+        app_name=combined_app,
         attempts=1,
         evidence_file=fname,
         content_type=content_type,
@@ -1800,13 +1930,14 @@ async def record_device_monitor_video(
 
     who = person.label if person else "Non-Owner"
     loc_str = f" · GPS: {latitude}, {longitude}" if (latitude and longitude) else ""
+    apps_used_str = f" Apps used on device: {recent_clean}." if recent_clean else ""
     guard = guard_for(db, user)
     await record_event(
         db,
         user,
         f"Intruder Screen Video Proof ({who}) · {app_name}",
         "high",
-        f"Recorded background mobile screen activity video for {who} while using {app_name} ({package_name or 'android'}) on {device_label}{loc_str}. Both the video and captured face photo are saved in Evidence & Map.",
+        f"Recorded background mobile screen activity video for {who} while using {app_name} ({package_name or 'android'}) on {device_label}{loc_str}.{apps_used_str} Both the video and captured face photo are saved in Evidence & Map.",
         background=background,
         email=guard.email_alerts,
         attachments=email_attachments or None,

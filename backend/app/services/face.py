@@ -3,7 +3,7 @@ import io
 import json
 from datetime import datetime, timezone
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 
 def check_face_readability(image_bytes: bytes) -> tuple[bool, str]:
@@ -59,49 +59,141 @@ def parse_landmark_vector(raw: str | None) -> list[float] | None:
         return None
 
 
-def compute_face_signature(image_bytes: bytes, landmark_vec: list[float] | None = None) -> str:
-    """Compute a shift-, lighting-, mirror-, and 3D landmark geometry-aware face signature."""
+def parse_landmark2d_vector(raw: str | None) -> list[float] | None:
+    """Parse a cross-engine 2D facial proportion vector (shared between Android ML Kit and Web MediaPipe)."""
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list) or len(parsed) < 8 or len(parsed) > 24:
+            return None
+        vec = [round(float(x), 5) for x in parsed]
+        if not all(np.isfinite(vec)):
+            return None
+        return vec
+    except Exception:
+        return None
+
+
+def parse_face_bbox(raw: str | None) -> tuple[float, float, float, float] | None:
+    """Parse normalized face bounding box 'x1,y1,x2,y2' in [0, 1]."""
+    if not raw:
+        return None
+    try:
+        parts = [float(p.strip()) for p in raw.split(",")]
+        if len(parts) != 4 or not all(np.isfinite(parts)):
+            return None
+        x1, y1, x2, y2 = parts
+        x1, x2 = max(0.0, min(x1, x2)), min(1.0, max(x1, x2))
+        y1, y2 = max(0.0, min(y1, y2)), min(1.0, max(y1, y2))
+        if (x2 - x1) < 0.08 or (y2 - y1) < 0.08:
+            return None
+        return (x1, y1, x2, y2)
+    except Exception:
+        return None
+
+
+def _extract_face_crop(img: Image.Image, face_bbox: tuple[float, float, float, float] | None) -> Image.Image:
+    w, h = img.size
+    if face_bbox is not None:
+        x1, y1, x2, y2 = face_bbox
+        bw = x2 - x1
+        bh = y2 - y1
+        # Focus on interior facial anatomy (brows, eyes, nose, cheeks, mouth, chin) so room/wall edges never skew contrast
+        px1 = max(0, int(round((x1 + bw * 0.12) * w)))
+        py1 = max(0, int(round((y1 + bh * 0.12) * h)))
+        px2 = min(w, int(round((x2 - bw * 0.12) * w)))
+        py2 = min(h, int(round((y2 - bh * 0.08) * h)))
+        if (px2 - px1) >= 24 and (py2 - py1) >= 24:
+            return img.crop((px1, py1, px2, py2))
+    # Tight portrait face fallback crop (focused inside center head/oval area)
+    x1 = max(0, int(round(w * 0.24)))
+    x2 = min(w, int(round(w * 0.76)))
+    y1 = max(0, int(round(h * 0.20)))
+    y2 = min(h, int(round(h * 0.78)))
+    if (x2 - x1) >= 24 and (y2 - y1) >= 24:
+        return img.crop((x1, y1, x2, y2))
+    return img
+
+
+def _compute_dog_hog_and_patch(face_img: Image.Image) -> tuple[list[float], list[list[float]]]:
+    """Compute illumination-invariant signed DoG-HOG (512-dim zero-mean L2-normed) and 16x16 structural patch."""
+    g = ImageOps.autocontrast(face_img.convert("L").resize((64, 64), Image.Resampling.BILINEAR), cutoff=2)
+    arr = np.asarray(g, dtype=np.float32) / 255.0
+    blur = np.asarray(g.filter(ImageFilter.GaussianBlur(radius=4)), dtype=np.float32) / 255.0
+    norm = arr - blur
+    norm = (norm - norm.mean()) / (norm.std() + 1e-6)
+
+    gx = np.zeros_like(norm)
+    gy = np.zeros_like(norm)
+    gx[:, 1:-1] = norm[:, 2:] - norm[:, :-2]
+    gy[1:-1, :] = norm[2:, :] - norm[:-2, :]
+    mag = np.hypot(gx, gy)
+    ang = (np.arctan2(gy, gx) % (2.0 * np.pi)) / (2.0 * np.pi) * 8.0
+    bins = np.clip(np.floor(ang).astype(np.int32), 0, 7)
+
+    hog_cells: list[np.ndarray] = []
+    for cy in range(8):
+        for cx in range(8):
+            m = mag[cy * 8 : (cy + 1) * 8, cx * 8 : (cx + 1) * 8]
+            b = bins[cy * 8 : (cy + 1) * 8, cx * 8 : (cx + 1) * 8]
+            h = np.bincount(b.ravel(), weights=m.ravel(), minlength=8).astype(np.float32)
+            h /= np.linalg.norm(h) + 1e-6
+            hog_cells.append(h)
+    hog_v = np.concatenate(hog_cells)
+    hog_v = hog_v - hog_v.mean()
+    hog_v /= np.linalg.norm(hog_v) + 1e-6
+
+    p16 = norm.reshape(16, 4, 16, 4).mean(axis=(1, 3))
+    p16 = (p16 - p16.mean()) / (p16.std() + 1e-6)
+    return np.round(hog_v, 4).tolist(), np.round(p16, 4).tolist()
+
+
+def _compute_rel_rgb(face_img: Image.Image) -> list[float]:
+    rgb = np.asarray(face_img.convert("RGB").resize((32, 32), Image.Resampling.BILINEAR), dtype=np.float32) / 255.0
+    ch_mean = rgb.mean(axis=(0, 1), keepdims=True) + 1e-4
+    rel = (rgb / ch_mean).reshape(4, 8, 4, 8, 3).mean(axis=(1, 3)).ravel()
+    rel = (rel - rel.mean()) / (np.linalg.norm(rel) + 1e-6)
+    return np.round(rel, 4).tolist()
+
+
+def compute_face_signature(
+    image_bytes: bytes,
+    landmark_vec: list[float] | None = None,
+    *,
+    face_bbox: tuple[float, float, float, float] | None = None,
+    lm2d_vec: list[float] | None = None,
+) -> str:
+    """Compute an illumination-invariant DoG-HOG + patch + 2D/3D landmark geometry face signature (v4)."""
     sha = hashlib.sha256(image_bytes).hexdigest()
     try:
         img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
-        w, h = img.size
+        face_crop = _extract_face_crop(img, face_bbox)
+        mirrored_crop = ImageOps.mirror(face_crop)
 
-        # Standard 55% center crop + wider 78% crop (for half-face / angled captures)
-        cw, ch = max(16, int(w * 0.55)), max(16, int(h * 0.55))
-        crop = img.crop(((w - cw) // 2, (h - ch) // 2, (w + cw) // 2, (h + ch) // 2)).resize((48, 48), Image.Resampling.BILINEAR)
-        ww, wh = max(16, int(w * 0.78)), max(16, int(h * 0.78))
-        wide_crop = img.crop(((w - ww) // 2, (h - wh) // 2, (w + ww) // 2, (h + wh) // 2)).resize((48, 48), Image.Resampling.BILINEAR)
+        hog, p16 = _compute_dog_hog_and_patch(face_crop)
+        hog_m, p16_m = _compute_dog_hog_and_patch(mirrored_crop)
+        rel_rgb = _compute_rel_rgb(face_crop)
 
-        g16 = _norm_16x16(crop)
-        g16m = _norm_16x16(ImageOps.mirror(crop))
-        g16w = _norm_16x16(wide_crop)
-
-        arr = np.asarray(ImageOps.autocontrast(crop, cutoff=2), dtype=np.float32) / 255.0
-        blocks: list[float] = []
-        for y in range(4):
-            for x in range(4):
-                blk = arr[y * 12 : (y + 1) * 12, x * 12 : (x + 1) * 12]
-                blocks.extend(np.round(blk.mean(axis=(0, 1)), 4).tolist())
-
-        hist, _ = np.histogramdd(arr.reshape(-1, 3), bins=4, range=[(0, 1), (0, 1), (0, 1)])
-        hist = np.round(hist.flatten() / (hist.sum() + 1e-6), 4).tolist()
         payload: dict = {
             "sha": sha,
-            "v": 3,
-            "g16": g16,
-            "g16m": g16m,
-            "g16w": g16w,
-            "blk": blocks,
-            "hist": hist,
+            "v": 4,
+            "hog": hog,
+            "hog_m": hog_m,
+            "p16": p16,
+            "p16_m": p16_m,
+            "rel_rgb": rel_rgb,
         }
         if landmark_vec:
             payload["lm"] = [round(float(x), 5) for x in landmark_vec]
+        if lm2d_vec:
+            payload["lm2d"] = [round(float(x), 5) for x in lm2d_vec]
         return json.dumps(payload)
     except Exception:
-        return json.dumps({"sha": sha, "v": 3, "g16": [], "g16m": [], "g16w": [], "blk": [], "hist": []})
+        return json.dumps({"sha": sha, "v": 4, "hog": [], "p16": [], "rel_rgb": []})
 
 
-def _shift_cosine(g1: np.ndarray, g2: np.ndarray, max_shift: int = 3) -> float:
+def _shift_cosine(g1: np.ndarray, g2: np.ndarray, max_shift: int = 1) -> float:
     best_g = 0.0
     for dy in range(-max_shift, max_shift + 1):
         for dx in range(-max_shift, max_shift + 1):
@@ -119,8 +211,61 @@ def _shift_cosine(g1: np.ndarray, g2: np.ndarray, max_shift: int = 3) -> float:
     return max(0.0, best_g)
 
 
+def _landmark_pair_score(lm_a: list[float], lm_b: list[float], dist_scale: float = 2.2) -> float:
+    va = np.asarray(lm_a, dtype=np.float32)
+    vb = np.asarray(lm_b, dtype=np.float32)
+    dist = float(np.linalg.norm(va - vb) / np.sqrt(len(va)))
+    cos_sim = float(np.dot(va, vb) / (np.linalg.norm(va) * np.linalg.norm(vb) + 1e-6))
+    return max(0.0, min(1.0, 0.55 * max(0.0, cos_sim) + 0.45 * max(0.0, 1.0 - dist * dist_scale)))
+
+
+def _face_similarity_v4(a: dict, b: dict) -> float:
+    if not a.get("hog") or not b.get("hog"):
+        return 0.0
+    ha = np.asarray(a["hog"], dtype=np.float32)
+    hb = np.asarray(b["hog"], dtype=np.float32)
+    hog_sim = float(np.dot(ha, hb) / (np.linalg.norm(ha) * np.linalg.norm(hb) + 1e-6))
+    if a.get("hog_m"):
+        ham = np.asarray(a["hog_m"], dtype=np.float32)
+        hog_sim = max(hog_sim, float(np.dot(ham, hb) / (np.linalg.norm(ham) * np.linalg.norm(hb) + 1e-6)))
+    if b.get("hog_m"):
+        hbm = np.asarray(b["hog_m"], dtype=np.float32)
+        hog_sim = max(hog_sim, float(np.dot(ha, hbm) / (np.linalg.norm(ha) * np.linalg.norm(hbm) + 1e-6)))
+    hog_sim = max(0.0, hog_sim)
+
+    patch_sim = 0.0
+    if a.get("p16") and b.get("p16"):
+        pa = np.asarray(a["p16"], dtype=np.float32)
+        pb = np.asarray(b["p16"], dtype=np.float32)
+        patch_sim = _shift_cosine(pa, pb, max_shift=1)
+        if b.get("p16_m"):
+            pbm = np.asarray(b["p16_m"], dtype=np.float32)
+            patch_sim = max(patch_sim, _shift_cosine(pa, pbm, max_shift=1))
+
+    rgb_sim = 0.0
+    if a.get("rel_rgb") and b.get("rel_rgb"):
+        ra = np.asarray(a["rel_rgb"], dtype=np.float32)
+        rb = np.asarray(b["rel_rgb"], dtype=np.float32)
+        rgb_sim = max(0.0, float(np.dot(ra, rb) / (np.linalg.norm(ra) * np.linalg.norm(rb) + 1e-6)))
+
+    visual_score = 0.55 * hog_sim + 0.30 * patch_sim + 0.15 * rgb_sim
+
+    lm_a, lm_b = a.get("lm"), b.get("lm")
+    if isinstance(lm_a, list) and isinstance(lm_b, list) and len(lm_a) == len(lm_b) and len(lm_a) >= 12:
+        lm_score = _landmark_pair_score(lm_a, lm_b, dist_scale=2.2)
+        score = 0.55 * lm_score + 0.45 * visual_score
+    else:
+        lm2d_a, lm2d_b = a.get("lm2d"), b.get("lm2d")
+        if isinstance(lm2d_a, list) and isinstance(lm2d_b, list) and len(lm2d_a) == len(lm2d_b) and len(lm2d_a) >= 8:
+            lm2d_score = _landmark_pair_score(lm2d_a, lm2d_b, dist_scale=1.8)
+            score = 0.35 * lm2d_score + 0.65 * visual_score
+        else:
+            score = visual_score
+    return round(min(1.0, max(0.0, score)), 4)
+
+
 def face_similarity(sig_a: str, sig_b: str) -> float:
-    """Return shift-, mirror-, lighting-, and orientation-tolerant similarity in [0.0, 1.0]."""
+    """Return illumination- and landmark-aware facial similarity in [0.0, 1.0]."""
     if not sig_a or not sig_b:
         return 0.0
     try:
@@ -130,27 +275,22 @@ def face_similarity(sig_a: str, sig_b: str) -> float:
         return 0.0
     if a.get("sha") and a.get("sha") == b.get("sha"):
         return 1.0
+    if a.get("v") == 4 and b.get("v") == 4:
+        return _face_similarity_v4(a, b)
     if a.get("v") != 3 or b.get("v") != 3 or not a.get("g16") or not b.get("g16"):
         return 0.0
 
+    # Tightened legacy v3 fallback (no 90/270 rotations, max_shift=2)
     g1 = np.asarray(a["g16"], dtype=np.float32)
     g2 = np.asarray(b["g16"], dtype=np.float32)
-
-    # Compare standard + mirror + 90/270-rotated + wide (half-face tolerant) candidates
     candidates_a = [g1]
     if a.get("g16m"):
         candidates_a.append(np.asarray(a["g16m"], dtype=np.float32))
-    if a.get("g16w"):
-        candidates_a.append(np.asarray(a["g16w"], dtype=np.float32))
-    candidates_b = [g2, np.fliplr(g2), np.rot90(g2, 1), np.rot90(g2, 3)]
-    if b.get("g16w"):
-        gw = np.asarray(b["g16w"], dtype=np.float32)
-        candidates_b.extend([gw, np.fliplr(gw)])
-
+    candidates_b = [g2, np.fliplr(g2)]
     best_g = 0.0
     for ca in candidates_a:
         for cb in candidates_b:
-            s = _shift_cosine(ca, cb, max_shift=4)
+            s = _shift_cosine(ca, cb, max_shift=2)
             if s > best_g:
                 best_g = s
 
@@ -162,23 +302,17 @@ def face_similarity(sig_a: str, sig_b: str) -> float:
     h2 = np.asarray(b["hist"], dtype=np.float32)
     hc = float(np.minimum(h1, h2).sum())
 
-    # Prioritize lighting- and background-invariant structural facial shape over room/shirt color
     visual_score = 0.72 * best_g + 0.14 * max(0.0, bc) + 0.14 * hc
-    lm_a = a.get("lm")
-    lm_b = b.get("lm")
+    lm_a, lm_b = a.get("lm"), b.get("lm")
     if isinstance(lm_a, list) and isinstance(lm_b, list) and len(lm_a) == len(lm_b) and len(lm_a) >= 12:
-        va = np.asarray(lm_a, dtype=np.float32)
-        vb = np.asarray(lm_b, dtype=np.float32)
-        dist = float(np.linalg.norm(va - vb) / np.sqrt(len(va)))
-        cos_sim = float(np.dot(va, vb) / (np.linalg.norm(va) * np.linalg.norm(vb) + 1e-6))
-        lm_score = max(0.0, min(1.0, 0.55 * max(0.0, cos_sim) + 0.45 * max(0.0, 1.0 - dist * 2.2)))
+        lm_score = _landmark_pair_score(lm_a, lm_b, dist_scale=2.2)
         score = 0.62 * lm_score + 0.38 * visual_score
     else:
         score = visual_score
     return round(min(1.0, max(0.0, score)), 4)
 
 
-def is_same_face(sig_a: str, sig_b: str, threshold: float = 0.54) -> bool:
+def is_same_face(sig_a: str, sig_b: str, threshold: float = 0.60) -> bool:
     return face_similarity(sig_a, sig_b) >= threshold
 
 

@@ -111,7 +111,16 @@ export function OwnerFaceEnrollModal({
   const [trustModalOpen, setTrustModalOpen] = useState(false)
   const [meshTelemetry, setMeshTelemetry] = useState<string>('')
   const [captured, setCaptured] = useState<
-    { blob: Blob; previewUrl: string; luma: Float32Array | null; geometryVec: number[]; poseLabel: string; stepLabel: string }[]
+    {
+      blob: Blob
+      previewUrl: string
+      luma: Float32Array | null
+      geometryVec: number[]
+      lm2dVec: number[]
+      faceBbox: [number, number, number, number] | null
+      poseLabel: string
+      stepLabel: string
+    }[]
   >([])
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
@@ -469,6 +478,8 @@ export function OwnerFaceEnrollModal({
           previewUrl,
           luma: metricsNow?.luma || null,
           geometryVec: lmNow?.detected ? lmNow.geometryVec : [],
+          lm2dVec: lmNow?.detected ? lmNow.lm2dVec : [],
+          faceBbox: lmNow?.detected ? lmNow.faceBbox : null,
           poseLabel,
           stepLabel: stepLabels[stepIdx] || `Angle ${stepIdx + 1}`,
         },
@@ -486,8 +497,22 @@ export function OwnerFaceEnrollModal({
     setBusy(true)
     setStatusHint('Blink once or nod gently right now...')
     try {
-      const burst: { blob: Blob; luma: Float32Array | null; blink: number; geometryVec: number[] }[] = [
-        { blob, luma: metricsNow?.luma || null, blink: lmNow?.blinkScore ?? 0, geometryVec: lmNow?.geometryVec ?? [] },
+      const burst: {
+        blob: Blob
+        luma: Float32Array | null
+        blink: number
+        geometryVec: number[]
+        lm2dVec: number[]
+        faceBbox: [number, number, number, number] | null
+      }[] = [
+        {
+          blob,
+          luma: metricsNow?.luma || null,
+          blink: lmNow?.blinkScore ?? 0,
+          geometryVec: lmNow?.geometryVec ?? [],
+          lm2dVec: lmNow?.lm2dVec ?? [],
+          faceBbox: lmNow?.detected ? lmNow.faceBbox : null,
+        },
       ]
       for (const delayMs of [340, 380]) {
         await new Promise((r) => window.setTimeout(r, delayMs))
@@ -500,12 +525,16 @@ export function OwnerFaceEnrollModal({
             luma: nextM?.luma || null,
             blink: nextLm?.blinkScore ?? 0,
             geometryVec: nextLm?.geometryVec ?? [],
+            lm2dVec: nextLm?.lm2dVec ?? [],
+            faceBbox: nextLm?.detected ? nextLm.faceBbox : null,
           })
         }
       }
       let frameA = burst[0].blob
       let frameB = burst[burst.length - 1].blob
       let finalGeom = burst[0].geometryVec
+      let finalLm2d = burst[0].lm2dVec
+      let finalBbox = burst[0].faceBbox
       let bestMotion = -1
       for (let i = 0; i < burst.length; i++) {
         for (let j = i + 1; j < burst.length; j++) {
@@ -515,12 +544,16 @@ export function OwnerFaceEnrollModal({
             frameA = burst[i].blob
             frameB = burst[j].blob
             if (burst[i].geometryVec.length) finalGeom = burst[i].geometryVec
+            if (burst[i].lm2dVec.length) finalLm2d = burst[i].lm2dVec
+            if (burst[i].faceBbox) finalBbox = burst[i].faceBbox
           }
         }
       }
       const peakBlink = Math.max(...burst.map((b) => b.blink))
       const allBlobs = [...captured.map((c) => c.blob), frameA]
       const allLandmarks = [...captured.map((c) => c.geometryVec), finalGeom]
+      const allLm2d = [...captured.map((c) => c.lm2dVec), finalLm2d]
+      const allBboxes = [...captured.map((c) => c.faceBbox), finalBbox]
       const allMeta = [
         ...captured.map((c) => ({ label: c.stepLabel, pose: c.poseLabel, liveness_verified: true })),
         {
@@ -535,6 +568,8 @@ export function OwnerFaceEnrollModal({
         form.append('liveness_frame', new File([frameB], 'liveness.jpg', { type: 'image/jpeg' }))
       }
       form.append('landmarks_json', JSON.stringify(allLandmarks))
+      form.append('landmarks_2d_json', JSON.stringify(allLm2d))
+      form.append('face_bboxes_json', JSON.stringify(allBboxes))
       form.append('angles_meta', JSON.stringify(allMeta))
       const headers: Record<string, string> = {}
       if (activePin) headers['x-master-pin'] = activePin

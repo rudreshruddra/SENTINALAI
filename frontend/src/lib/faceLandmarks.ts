@@ -9,6 +9,8 @@ export type LandmarkFrameAnalysis = {
   depthRelief: number
   faceWidthRatio: number
   geometryVec: number[]
+  lm2dVec: number[]
+  faceBbox: [number, number, number, number]
   engine: 'mediapipe_3d'
 }
 
@@ -107,6 +109,49 @@ function buildGeometryVector(lm: Pt[]): number[] {
   ]
 }
 
+function buildCrossEngine2dVector(lm: Pt[]): number[] {
+  const le = { x: (lm[33].x + lm[133].x) * 0.5, y: (lm[33].y + lm[133].y) * 0.5 }
+  const re = { x: (lm[362].x + lm[263].x) * 0.5, y: (lm[362].y + lm[263].y) * 0.5 }
+  const nose = lm[2]
+  const ml = lm[61]
+  const mr = lm[291]
+  const mb = lm[17]
+  const eyeMid = { x: (le.x + re.x) * 0.5, y: (le.y + re.y) * 0.5 }
+  const iod = Math.max(0.02, d2(le, re))
+  const dLeNose = d2(le, nose)
+  const dReNose = d2(re, nose)
+  const dNoseMb = Math.max(0.01, d2(nose, mb))
+  const diagPair1 = d2(le, ml) + d2(re, mr)
+  const diagPair2 = d2(le, mr) + d2(re, ml)
+  const r4 = (v: number) => Math.round(v * 10000) / 10000
+  return [
+    r4(((dLeNose + dReNose) * 0.5) / iod),
+    r4(Math.min(dLeNose, dReNose) / Math.max(0.001, Math.max(dLeNose, dReNose))),
+    r4(d2(ml, mr) / iod),
+    r4(dNoseMb / iod),
+    r4(d2(eyeMid, mb) / iod),
+    r4((Math.min(diagPair1, diagPair2) * 0.5) / iod),
+    r4(d2(eyeMid, nose) / dNoseMb),
+    r4(((d2(le, mb) + d2(re, mb)) * 0.5) / iod),
+  ]
+}
+
+function buildFaceBbox(lm: Pt[]): [number, number, number, number] {
+  let minX = 1
+  let minY = 1
+  let maxX = 0
+  let maxY = 0
+  for (let i = 0; i < lm.length; i++) {
+    const p = lm[i]
+    if (p.x < minX) minX = p.x
+    if (p.y < minY) minY = p.y
+    if (p.x > maxX) maxX = p.x
+    if (p.y > maxY) maxY = p.y
+  }
+  const r4 = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 10000) / 10000
+  return [r4(minX), r4(minY), r4(maxX), r4(maxY)]
+}
+
 export async function analyzeVideoLandmarks(video: HTMLVideoElement): Promise<LandmarkFrameAnalysis | null> {
   if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null
   const detector = await getFaceLandmarker()
@@ -129,6 +174,8 @@ export async function analyzeVideoLandmarks(video: HTMLVideoElement): Promise<La
         depthRelief: 0,
         faceWidthRatio: 0,
         geometryVec: [],
+        lm2dVec: [],
+        faceBbox: [0, 0, 0, 0],
         engine: 'mediapipe_3d',
       }
     }
@@ -176,6 +223,8 @@ export async function analyzeVideoLandmarks(video: HTMLVideoElement): Promise<La
       depthRelief,
       faceWidthRatio: faceWidth,
       geometryVec: buildGeometryVector(lm),
+      lm2dVec: buildCrossEngine2dVector(lm),
+      faceBbox: buildFaceBbox(lm),
       engine: 'mediapipe_3d',
     }
   } catch {

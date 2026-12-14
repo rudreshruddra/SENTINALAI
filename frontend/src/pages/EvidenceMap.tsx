@@ -25,6 +25,7 @@ import { formatLocalDateTime } from '../lib/time'
 type Incident = {
   id: number
   kind: string
+  app_name?: string
   attempts: number
   has_evidence: boolean
   content_type: string
@@ -759,10 +760,10 @@ export function EvidenceMap() {
           onChange={setEvidenceFilter}
           placeholder="Search proof type, device, person, date, or time..."
           totalCount={incidents.data?.length ?? 0}
-          filteredCount={(incidents.data || []).filter((item) => matchesIssueFilter(item.created_at, [item.kind, item.device_label, item.attempts, item.alarm_triggered ? 'alarm' : ''], evidenceFilter)).length}
+          filteredCount={(incidents.data || []).filter((item) => matchesIssueFilter(item.created_at, [item.kind, item.app_name || '', item.device_label, item.attempts, item.alarm_triggered ? 'alarm' : ''], evidenceFilter)).length}
         />
 
-        {(incidents.data || []).filter((item) => matchesIssueFilter(item.created_at, [item.kind, item.device_label, item.attempts, item.alarm_triggered ? 'alarm' : ''], evidenceFilter)).length === 0 ? (
+        {(incidents.data || []).filter((item) => matchesIssueFilter(item.created_at, [item.kind, item.app_name || '', item.device_label, item.attempts, item.alarm_triggered ? 'alarm' : ''], evidenceFilter)).length === 0 ? (
           <div className="rounded-xl border border-dashed border-white/15 bg-black/25 p-8 text-center">
             <AlertTriangle className="mx-auto h-8 w-8 text-slate-500" />
             <p className="mt-2 text-sm font-medium text-white">No intruder evidence matches your filter</p>
@@ -773,7 +774,7 @@ export function EvidenceMap() {
         ) : (
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {(incidents.data || [])
-              .filter((item) => matchesIssueFilter(item.created_at, [item.kind, item.device_label, item.attempts, item.alarm_triggered ? 'alarm' : ''], evidenceFilter))
+              .filter((item) => matchesIssueFilter(item.created_at, [item.kind, item.app_name || '', item.device_label, item.attempts, item.alarm_triggered ? 'alarm' : ''], evidenceFilter))
               .map((item) => (
               <div key={item.id} className="rounded-2xl border border-white/10 bg-black/35 p-3.5 space-y-3">
                 <EvidenceMedia incident={item} />
@@ -804,6 +805,11 @@ export function EvidenceMap() {
                   <p className="text-sm font-medium text-white">
                     {(item.device_label || 'Mobile Capture').replace(/Linux aarch64/gi, 'Android Mobile')}
                   </p>
+                  {Boolean(item.app_name) && (
+                    <p className="inline-flex items-center gap-1.5 rounded-md border border-cyan/30 bg-cyan/10 px-2 py-0.5 text-[11px] font-medium text-cyan">
+                      Apps Used: {item.app_name}
+                    </p>
+                  )}
                   <p className="text-xs text-slate-400">
                     {formatLocalDateTime(item.created_at)}
                   </p>

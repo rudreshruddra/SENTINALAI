@@ -1339,12 +1339,14 @@ export function DeviceGuard() {
                       setFeedback({
                         kind: res.started ? 'ok' : 'err',
                         text: res.started
-                          ? 'Recording 5s screen clip now — check Evidence & Map in ~8 seconds!'
+                          ? 'Switch to Home or WhatsApp now — recording 6s whole-phone clip & uploading to Evidence & Map...'
                           : res.reason || 'Activate Screen Recording permission above first.',
                       })
-                      window.setTimeout(() => {
-                        void client.invalidateQueries({ queryKey: ['guard-incidents'] })
-                      }, 8500)
+                      for (const delay of [10000, 15000, 20000]) {
+                        window.setTimeout(() => {
+                          void client.invalidateQueries({ queryKey: ['guard-incidents'] })
+                        }, delay)
+                      }
                     }}
                     className="rounded-md border border-amber-400/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20"
                   >

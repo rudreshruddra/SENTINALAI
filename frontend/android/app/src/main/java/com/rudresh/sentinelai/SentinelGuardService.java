@@ -10,6 +10,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.app.usage.UsageEvents;
+import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -24,7 +25,16 @@ import android.graphics.BitmapFactory;
 import android.graphics.ImageFormat;
 import android.graphics.Matrix;
 import android.graphics.PixelFormat;
+import android.graphics.PointF;
+import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
+import com.google.android.gms.tasks.Tasks;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.face.Face;
+import com.google.mlkit.vision.face.FaceDetection;
+import com.google.mlkit.vision.face.FaceDetector;
+import com.google.mlkit.vision.face.FaceDetectorOptions;
+import com.google.mlkit.vision.face.FaceLandmark;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
@@ -65,9 +75,15 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -120,8 +136,12 @@ public class SentinelGuardService extends Service {
     private String currentAppPkg = "android.screen";
     private long lastFaceCaptureMs = 0L;
     private long lastScreenRecordMs = 0L;
+    private long lastNonOwnerMs = 0L;
+    private String lastCapturedAppName = "";
     private volatile boolean isScreenRecording = false;
     private boolean useBackNext = false;
+    private final LinkedHashMap<String, Long> recentApps = new LinkedHashMap<>();
+    private volatile FaceDetector mlFaceDetector = null;
 
     private final BroadcastReceiver unlockReceiver = new BroadcastReceiver() {
         @Override
@@ -259,11 +279,11 @@ public class SentinelGuardService extends Service {
         } else if (ACTION_TEST_SCREEN_RECORD.equals(action)) {
             mediaExecutor.execute(() -> {
                 acquireBriefWakeLock(25_000L);
-                try { Thread.sleep(2200L); } catch (InterruptedException ignored) {}
+                try { Thread.sleep(2000L); } catch (InterruptedException ignored) {}
                 lastScreenRecordMs = 0L;
                 String lbl = (currentAppPkg != null && !currentAppPkg.equals(getPackageName())) ? currentAppLabel : "Mobile Screen";
                 String pkg = currentAppPkg != null ? currentAppPkg : getPackageName();
-                tryRecordNonOwnerScreenClip(0, 0, lbl, pkg, 8000L);
+                tryRecordNonOwnerScreenClip(0, 0, lbl, pkg, 6000L);
             });
         }
         return START_STICKY;
@@ -367,6 +387,10 @@ public class SentinelGuardService extends Service {
         } catch (Exception ignored) {
         }
         stopProjectionToken();
+        if (mlFaceDetector != null) {
+            try { mlFaceDetector.close(); } catch (Exception ignored) {}
+            mlFaceDetector = null;
+        }
         if (cameraThread != null) {
             cameraThread.quitSafely();
         }
@@ -535,29 +559,50 @@ public class SentinelGuardService extends Service {
                 UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
                 if (usm != null) {
                     long end = System.currentTimeMillis();
-                    long begin = end - 25_000L;
+                    long begin = end - 600_000L; // 10-minute lookback catches apps kept open longer than 25s
+                    String latestPkg = null;
                     UsageEvents events = usm.queryEvents(begin, end);
                     if (events != null) {
-                        String latestPkg = null;
                         UsageEvents.Event ev = new UsageEvents.Event();
                         while (events.hasNextEvent()) {
                             events.getNextEvent(ev);
-                            if (ev.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND
-                                    || ev.getEventType() == UsageEvents.Event.ACTIVITY_RESUMED) {
-                                latestPkg = ev.getPackageName();
+                            int et = ev.getEventType();
+                            if (et == UsageEvents.Event.MOVE_TO_FOREGROUND
+                                    || et == UsageEvents.Event.ACTIVITY_RESUMED) {
+                                String cand = ev.getPackageName();
+                                if (!isIgnoredSystemPackage(cand)) {
+                                    latestPkg = cand;
+                                    if (!cand.equals(getPackageName())) {
+                                        recordRecentAppLabel(resolveAppLabel(cand), ev.getTimeStamp());
+                                    }
+                                }
                             }
                         }
-                        if (latestPkg != null && !latestPkg.isEmpty()
-                                && !latestPkg.contains("launcher")
-                                && !latestPkg.equals("com.android.systemui")) {
-                            currentAppPkg = latestPkg;
-                            currentAppLabel = latestPkg.equals(getPackageName())
-                                    ? "ZolGuard App"
-                                    : resolveAppLabel(latestPkg);
-                            if (!latestPkg.equals(lastReportedPackage) && !latestPkg.equals(getPackageName())) {
-                                lastReportedPackage = latestPkg;
-                                sendAppActivity(currentAppLabel, currentAppPkg, "app_opened");
+                    }
+                    if (latestPkg == null) {
+                        List<UsageStats> stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, end - 3_600_000L, end);
+                        long newestUsed = 0L;
+                        if (stats != null) {
+                            for (UsageStats st : stats) {
+                                String pkg = st.getPackageName();
+                                if (!isIgnoredSystemPackage(pkg) && st.getLastTimeUsed() > newestUsed) {
+                                    newestUsed = st.getLastTimeUsed();
+                                    latestPkg = pkg;
+                                }
                             }
+                        }
+                    }
+                    if (latestPkg != null && !latestPkg.isEmpty()) {
+                        currentAppPkg = latestPkg;
+                        currentAppLabel = latestPkg.equals(getPackageName())
+                                ? "ZolGuard App"
+                                : resolveAppLabel(latestPkg);
+                        if (!latestPkg.equals(getPackageName())) {
+                            recordRecentAppLabel(currentAppLabel, end);
+                        }
+                        if (!latestPkg.equals(lastReportedPackage) && !latestPkg.equals(getPackageName())) {
+                            lastReportedPackage = latestPkg;
+                            sendAppActivity(currentAppLabel, currentAppPkg, "app_opened");
                         }
                     }
                 }
@@ -567,6 +612,141 @@ public class SentinelGuardService extends Service {
             // even if the user stays inside the same app or inside SentinelAI!
             tryBackgroundFaceCapture(currentAppLabel, currentAppPkg);
         } catch (Exception ignored) {
+        }
+    }
+
+    private boolean isIgnoredSystemPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return true;
+        String lower = pkg.toLowerCase(Locale.US);
+        return lower.contains("launcher")
+                || lower.equals("com.android.systemui")
+                || lower.equals("com.oppo.quicksearchbox")
+                || lower.equals("com.oplus.gesture")
+                || lower.equals("com.coloros.recents")
+                || lower.equals("com.android.permissioncontroller")
+                || lower.equals("com.google.android.permissioncontroller")
+                || lower.equals("com.android.packageinstaller")
+                || lower.equals("com.google.android.packageinstaller")
+                || lower.contains("inputmethod")
+                || lower.equals("com.google.android.inputmethod.latin")
+                || lower.equals("com.android.shell");
+    }
+
+    private void recordRecentAppLabel(String label, long timestampMs) {
+        if (label == null || label.isEmpty() || "ZolGuard App".equals(label)) return;
+        synchronized (recentApps) {
+            recentApps.remove(label);
+            recentApps.put(label, timestampMs > 0 ? timestampMs : System.currentTimeMillis());
+            while (recentApps.size() > 8) {
+                String eldest = recentApps.keySet().iterator().next();
+                recentApps.remove(eldest);
+            }
+        }
+    }
+
+    private String formatRecentAppsSummary() {
+        long cutoff = System.currentTimeMillis() - 600_000L;
+        StringBuilder sb = new StringBuilder();
+        synchronized (recentApps) {
+            recentApps.entrySet().removeIf(e -> e.getValue() < cutoff);
+            int count = 0;
+            String[] keys = recentApps.keySet().toArray(new String[0]);
+            for (int i = keys.length - 1; i >= 0 && count < 6; i--) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(keys[i]);
+                count++;
+            }
+        }
+        return sb.toString();
+    }
+
+    private synchronized FaceDetector getFaceDetector() {
+        if (mlFaceDetector == null) {
+            FaceDetectorOptions opts = new FaceDetectorOptions.Builder()
+                    .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+                    .setMinFaceSize(0.14f)
+                    .build();
+            mlFaceDetector = FaceDetection.getClient(opts);
+        }
+        return mlFaceDetector;
+    }
+
+    private static float dist2d(PointF a, PointF b) {
+        return (float) Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    private String[] extractMlKitFaceMetadata(byte[] jpegBytes, String appName) {
+        // Returns [statusTag("FACE"|"NO_FACE"|"ERR"), faceBboxCsv, landmarks2dJson]
+        Bitmap bmp = null;
+        try {
+            bmp = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.length);
+            if (bmp == null || bmp.getWidth() < 32 || bmp.getHeight() < 32) {
+                return new String[]{"ERR", "", ""};
+            }
+            InputImage image = InputImage.fromBitmap(bmp, 0);
+            List<Face> faces = Tasks.await(getFaceDetector().process(image), 3, TimeUnit.SECONDS);
+            if (faces == null || faces.isEmpty()) {
+                return new String[]{"NO_FACE", "", ""};
+            }
+            Face largest = faces.get(0);
+            long maxArea = -1L;
+            for (Face f : faces) {
+                Rect r = f.getBoundingBox();
+                long area = (long) Math.max(0, r.width()) * Math.max(0, r.height());
+                if (area > maxArea) {
+                    maxArea = area;
+                    largest = f;
+                }
+            }
+            Rect box = largest.getBoundingBox();
+            float w = (float) bmp.getWidth();
+            float h = (float) bmp.getHeight();
+            float x1 = Math.max(0.0f, Math.min(1.0f, box.left / w));
+            float y1 = Math.max(0.0f, Math.min(1.0f, box.top / h));
+            float x2 = Math.max(0.0f, Math.min(1.0f, box.right / w));
+            float y2 = Math.max(0.0f, Math.min(1.0f, box.bottom / h));
+            String bboxCsv = String.format(Locale.US, "%.4f,%.4f,%.4f,%.4f", x1, y1, x2, y2);
+
+            String lm2dJson = "";
+            FaceLandmark le = largest.getLandmark(FaceLandmark.LEFT_EYE);
+            FaceLandmark re = largest.getLandmark(FaceLandmark.RIGHT_EYE);
+            FaceLandmark nose = largest.getLandmark(FaceLandmark.NOSE_BASE);
+            FaceLandmark ml = largest.getLandmark(FaceLandmark.MOUTH_LEFT);
+            FaceLandmark mr = largest.getLandmark(FaceLandmark.MOUTH_RIGHT);
+            FaceLandmark mb = largest.getLandmark(FaceLandmark.MOUTH_BOTTOM);
+            if (le != null && re != null && nose != null && ml != null && mr != null && mb != null) {
+                PointF pLe = le.getPosition();
+                PointF pRe = re.getPosition();
+                PointF pNose = nose.getPosition();
+                PointF pMl = ml.getPosition();
+                PointF pMr = mr.getPosition();
+                PointF pMb = mb.getPosition();
+                PointF eyeMid = new PointF((pLe.x + pRe.x) * 0.5f, (pLe.y + pRe.y) * 0.5f);
+                float iod = Math.max(12.0f, dist2d(pLe, pRe));
+                float dLeNose = dist2d(pLe, pNose);
+                float dReNose = dist2d(pRe, pNose);
+                float dNoseMb = Math.max(4.0f, dist2d(pNose, pMb));
+                float diagPair1 = dist2d(pLe, pMl) + dist2d(pRe, pMr);
+                float diagPair2 = dist2d(pLe, pMr) + dist2d(pRe, pMl);
+
+                JSONArray arr = new JSONArray();
+                arr.put(Math.round(((dLeNose + dReNose) * 0.5f / iod) * 10000.0) / 10000.0);
+                arr.put(Math.round((Math.min(dLeNose, dReNose) / Math.max(1.0f, Math.max(dLeNose, dReNose))) * 10000.0) / 10000.0);
+                arr.put(Math.round((dist2d(pMl, pMr) / iod) * 10000.0) / 10000.0);
+                arr.put(Math.round((dNoseMb / iod) * 10000.0) / 10000.0);
+                arr.put(Math.round((dist2d(eyeMid, pMb) / iod) * 10000.0) / 10000.0);
+                arr.put(Math.round(((Math.min(diagPair1, diagPair2) * 0.5f) / iod) * 10000.0) / 10000.0);
+                arr.put(Math.round((dist2d(eyeMid, pNose) / dNoseMb) * 10000.0) / 10000.0);
+                arr.put(Math.round((((dist2d(pLe, pMb) + dist2d(pRe, pMb)) * 0.5f) / iod) * 10000.0) / 10000.0);
+                lm2dJson = arr.toString();
+            }
+            return new String[]{"FACE", bboxCsv, lm2dJson};
+        } catch (Exception ex) {
+            Log.w(TAG, "MLKit face detection fallback (" + appName + "): " + ex.getMessage());
+            return new String[]{"ERR", "", ""};
+        } finally {
+            if (bmp != null) bmp.recycle();
         }
     }
 
@@ -647,11 +827,15 @@ public class SentinelGuardService extends Service {
 
     private void tryBackgroundFaceCapture(String appName, String pkgName) {
         long nowMs = System.currentTimeMillis();
-        if (nowMs - lastFaceCaptureMs < MIN_FACE_CAPTURE_GAP_MS) return;
+        long minGap = (nowMs - lastNonOwnerMs < 180_000L && !appName.equals(lastCapturedAppName))
+                ? 20_000L
+                : MIN_FACE_CAPTURE_GAP_MS;
+        if (nowMs - lastFaceCaptureMs < minGap) return;
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             return;
         }
         lastFaceCaptureMs = nowMs;
+        lastCapturedAppName = appName;
 
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String camMode = prefs.getString(KEY_MONITOR_CAMERA, "front");
@@ -748,7 +932,15 @@ public class SentinelGuardService extends Service {
                         buf.get(raw);
                         byte[] upright = normalizeCaptureRotation(raw, finalSensorOrient, isFrontCamera);
                         Log.i(TAG, "Captured " + upright.length + " byte JPEG from " + camLabel + " (" + appName + ")");
-                        executor.execute(() -> uploadFaceSnapshot(upright, appName + " (" + camLabel + ")", pkgName));
+                        executor.execute(() -> {
+                            String[] mlMeta = extractMlKitFaceMetadata(upright, appName);
+                            if ("NO_FACE".equals(mlMeta[0])) {
+                                lastFaceCheckStatus = "No face visible (" + appName + ") — skipped";
+                                Log.i(TAG, lastFaceCheckStatus);
+                                return;
+                            }
+                            uploadFaceSnapshot(upright, appName + " (" + camLabel + ")", pkgName, mlMeta[1], mlMeta[2]);
+                        });
                     }
                 } catch (Exception ex) {
                     lastFaceCheckStatus = "Image read error: " + ex.getMessage();
@@ -832,7 +1024,7 @@ public class SentinelGuardService extends Service {
         }
     }
 
-    private void uploadFaceSnapshot(byte[] jpegBytes, String appName, String pkgName) {
+    private void uploadFaceSnapshot(byte[] jpegBytes, String appName, String pkgName, String faceBbox, String landmarks2dJson) {
         if (jpegBytes == null || jpegBytes.length < 500) return;
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -848,6 +1040,7 @@ public class SentinelGuardService extends Service {
             String lat = loc != null ? String.valueOf(loc.getLatitude()) : "";
             String lon = loc != null ? String.valueOf(loc.getLongitude()) : "";
             String devLabel = Build.MANUFACTURER + " " + Build.MODEL;
+            String recentSummary = formatRecentAppsSummary();
             String boundary = "----SentinelBoundary" + System.currentTimeMillis();
 
             URL url = new URL(apiBase.replaceAll("/$", "") + "/guard/device-monitor/snapshot");
@@ -865,6 +1058,9 @@ public class SentinelGuardService extends Service {
                 writeFormField(os, boundary, "device_label", devLabel);
                 writeFormField(os, boundary, "latitude", lat);
                 writeFormField(os, boundary, "longitude", lon);
+                writeFormField(os, boundary, "face_bbox", faceBbox != null ? faceBbox : "");
+                writeFormField(os, boundary, "landmarks_2d_json", landmarks2dJson != null ? landmarks2dJson : "");
+                writeFormField(os, boundary, "recent_apps", recentSummary);
 
                 String fileHeader = "--" + boundary + "\r\n"
                         + "Content-Disposition: form-data; name=\"file\"; filename=\"monitor-face.jpg\"\r\n"
@@ -897,6 +1093,8 @@ public class SentinelGuardService extends Service {
                 boolean isNonOwner = res.optBoolean("is_non_owner", false);
                 boolean unreadable = res.optBoolean("unreadable", false);
                 boolean setupIncomplete = res.has("setup_complete") && !res.optBoolean("setup_complete", true);
+                double ownerScore = res.optDouble("owner_score", -1.0);
+                String scoreStr = ownerScore >= 0.0 ? String.format(Locale.US, "score=%.2f, ", ownerScore) : "";
                 int unknownPersonId = res.optInt("unknown_person_id", 0);
                 int faceIncidentId = res.optInt("incident_id", 0);
                 if (setupIncomplete) {
@@ -904,9 +1102,10 @@ public class SentinelGuardService extends Service {
                 } else if (unreadable) {
                     lastFaceCheckStatus = "Frame skipped (" + res.optString("reason", "dark/covered") + ")";
                 } else if (isOwner) {
-                    lastFaceCheckStatus = "Owner verified (" + appName + ") — no alert";
+                    lastFaceCheckStatus = "Owner verified (" + scoreStr + appName + ") — no alert";
                 } else if (isNonOwner) {
-                    lastFaceCheckStatus = "Unauthorized face saved (#" + faceIncidentId + ") on " + appName;
+                    lastNonOwnerMs = System.currentTimeMillis();
+                    lastFaceCheckStatus = "Unauthorized face saved (#" + faceIncidentId + ", " + scoreStr + appName + ")";
                 } else {
                     lastFaceCheckStatus = "Checked (" + appName + ")";
                 }
@@ -1060,6 +1259,7 @@ public class SentinelGuardService extends Service {
         int[][] profiles = new int[][]{
                 pref,
                 new int[]{480, 864},
+                new int[]{360, 640},
         };
 
         boolean recorded = false;
@@ -1086,6 +1286,7 @@ public class SentinelGuardService extends Service {
                 // Reuse the single persistent VirtualDisplay via resize + setSurface (Android 14–16 safe!)
                 persistentDisplay.resize(width, height, dpi);
                 persistentDisplay.setSurface(recorder.getSurface());
+                Thread.sleep(150L);
                 recorder.start();
                 lastScreenRecordStatus = "Recording " + (targetMs / 1000L) + "s clip (" + width + "x" + height + ")...";
                 Log.i(TAG, lastScreenRecordStatus);
@@ -1098,13 +1299,14 @@ public class SentinelGuardService extends Service {
                     }
                 }
                 try {
-                    if (persistentDisplay != null) persistentDisplay.setSurface(null);
-                } catch (Exception ignored) {
-                }
-                try {
+                    // Flush EOS into MP4 before detaching surface so static screens never lose moov box
                     recorder.stop();
                 } catch (Exception stopEx) {
                     Log.w(TAG, "MediaRecorder stop warning: " + stopEx.getMessage());
+                }
+                try {
+                    if (persistentDisplay != null) persistentDisplay.setSurface(null);
+                } catch (Exception ignored) {
                 }
                 if (outFile.exists() && outFile.length() > 1500) {
                     recorded = true;
@@ -1128,9 +1330,17 @@ public class SentinelGuardService extends Service {
         lastScreenRecordMs = System.currentTimeMillis();
 
         if (recorded && outFile.exists() && outFile.length() > 1500) {
+            Log.i(TAG, "Recorded MP4 size=" + outFile.length() + " bytes (" + appName + ")");
             uploadScreenVideo(outFile, unknownPersonId, faceIncidentId, appName, pkgName);
-        } else if (!lastErr.isEmpty()) {
-            lastScreenRecordStatus = "Recording failed: " + lastErr;
+        } else {
+            SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            if (!lastErr.isEmpty()) {
+                lastScreenRecordStatus = "Recording failed (" + lastErr + ") — capturing screenshot fallback";
+                Log.w(TAG, lastScreenRecordStatus);
+            }
+            if (prefs.getBoolean(KEY_AUTO_SCREENSHOT, true)) {
+                captureWholeScreenScreenshot(unknownPersonId, appName, pkgName);
+            }
         }
         try {
             outFile.delete();
@@ -1178,6 +1388,7 @@ public class SentinelGuardService extends Service {
                 writeFormField(os, boundary, "device_label", devLabel);
                 writeFormField(os, boundary, "latitude", lat);
                 writeFormField(os, boundary, "longitude", lon);
+                writeFormField(os, boundary, "recent_apps", formatRecentAppsSummary());
 
                 String fileHeader = "--" + boundary + "\r\n"
                         + "Content-Disposition: form-data; name=\"file\"; filename=\"non-owner-screen.mp4\"\r\n"
@@ -1187,6 +1398,17 @@ public class SentinelGuardService extends Service {
                 os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
             }
             int respCode = conn.getResponseCode();
+            if (respCode < 200 || respCode >= 300) {
+                String errBody = "";
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(conn.getErrorStream(), StandardCharsets.UTF_8))) {
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = br.readLine()) != null) sb.append(line);
+                    errBody = sb.toString();
+                } catch (Exception ignored) {
+                }
+                Log.w(TAG, "Screen video upload HTTP " + respCode + ": " + errBody);
+            }
             conn.disconnect();
             lastScreenRecordStatus = "Uploaded " + Math.max(1, videoBytes.length / 1024) + " KB MP4 (HTTP " + respCode + ")";
             Log.i(TAG, lastScreenRecordStatus);
