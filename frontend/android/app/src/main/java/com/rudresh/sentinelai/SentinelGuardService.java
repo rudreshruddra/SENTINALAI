@@ -53,6 +53,7 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.util.Log;
 import android.util.Size;
 import android.os.Build;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -79,6 +80,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -115,6 +117,7 @@ public class SentinelGuardService extends Service {
     private static final long GPS_INTERVAL_MS = 60_000L;
     private static final long APP_POLL_INTERVAL_MS = 15_000L;
     private static final long MIN_FACE_CAPTURE_GAP_MS = 35_000L;
+    private static final long MIN_LOCKSCREEN_CAPTURE_GAP_MS = 18_000L;
     private static final long MIN_SCREEN_RECORD_GAP_MS = 8_000L;
 
     public static volatile boolean isRunning = false;
@@ -122,6 +125,8 @@ public class SentinelGuardService extends Service {
     public static volatile Intent projectionResultData = null;
     public static volatile MediaProjection activeProjection = null;
     public static volatile VirtualDisplay persistentDisplay = null;
+    private static SurfaceTexture dummySurfaceTexture = null;
+    private static Surface dummyIdleSurface = null;
     public static volatile String lastScreenRecordStatus = "";
     public static volatile String lastFaceCheckStatus = "";
     private static final String TAG = "ZolGuardService";
@@ -139,6 +144,7 @@ public class SentinelGuardService extends Service {
     private long lastNonOwnerMs = 0L;
     private String lastCapturedAppName = "";
     private volatile boolean isScreenRecording = false;
+    private final AtomicBoolean cameraBusy = new AtomicBoolean(false);
     private boolean useBackNext = false;
     private final LinkedHashMap<String, Long> recentApps = new LinkedHashMap<>();
     private volatile FaceDetector mlFaceDetector = null;
@@ -149,16 +155,20 @@ public class SentinelGuardService extends Service {
             if (intent == null || intent.getAction() == null) return;
             String act = intent.getAction();
             if (Intent.ACTION_USER_PRESENT.equals(act) || Intent.ACTION_SCREEN_ON.equals(act)) {
-                acquireBriefWakeLock(16_000L);
+                acquireBriefWakeLock(24_000L);
                 executor.execute(() -> {
                     if (Intent.ACTION_USER_PRESENT.equals(act)) {
                         sendAppActivity("Device Screen Unlocked", "android.lockscreen", "device_unlocked");
+                        lastFaceCaptureMs = 0L; // Force immediate face check on unlock
+                        tryBackgroundFaceCapture("Device Unlock", "android.lockscreen");
+                    } else {
+                        try { Thread.sleep(250L); } catch (InterruptedException ignored) {}
+                        boolean lockedNow = isKeyguardLocked();
+                        String lbl = lockedNow ? "Lock Screen (Screen Wake)" : "Screen Wake";
+                        Log.i(TAG, "Screen woke up (locked=" + lockedNow + ") — triggering face check");
+                        lastFaceCaptureMs = 0L;
+                        tryBackgroundFaceCapture(lbl, "android.lockscreen");
                     }
-                    lastFaceCaptureMs = 0L; // Force immediate face check on wake / unlock
-                    tryBackgroundFaceCapture(
-                            Intent.ACTION_USER_PRESENT.equals(act) ? "Device Unlock" : "Screen Wake",
-                            "android.lockscreen"
-                    );
                 });
             }
         }
@@ -312,21 +322,24 @@ public class SentinelGuardService extends Service {
                     Log.i(TAG, "MediaProjection initialized cleanly");
                 }
             }
-            // Keep a single persistent VirtualDisplay alive across clips (Android 14–16 forbids multiple createVirtualDisplay calls)
+            // Keep a single persistent VirtualDisplay alive across clips with an idle SurfaceTexture so SurfaceFlinger stays ON
             if (activeProjection != null && persistentDisplay == null) {
                 int[] dim = computeSafeVideoSize();
                 int dpi = getResources().getDisplayMetrics().densityDpi;
+                dummySurfaceTexture = new SurfaceTexture(10);
+                dummySurfaceTexture.setDefaultBufferSize(dim[0], dim[1]);
+                dummyIdleSurface = new Surface(dummySurfaceTexture);
                 persistentDisplay = activeProjection.createVirtualDisplay(
                         "ZolGuardPersistentScreen",
                         dim[0],
                         dim[1],
                         dpi,
                         DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                        null,
+                        dummyIdleSurface,
                         null,
                         cameraHandler
                 );
-                Log.i(TAG, "Persistent VirtualDisplay created (" + dim[0] + "x" + dim[1] + ")");
+                Log.i(TAG, "Persistent VirtualDisplay created (" + dim[0] + "x" + dim[1] + ") with idle surface");
             }
         } catch (Exception ex) {
             Log.e(TAG, "initMediaProjectionIfAvailable error: " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
@@ -362,6 +375,20 @@ public class SentinelGuardService extends Service {
         } catch (Exception ignored) {
         }
         persistentDisplay = null;
+        try {
+            if (dummyIdleSurface != null) {
+                dummyIdleSurface.release();
+            }
+        } catch (Exception ignored) {
+        }
+        dummyIdleSurface = null;
+        try {
+            if (dummySurfaceTexture != null) {
+                dummySurfaceTexture.release();
+            }
+        } catch (Exception ignored) {
+        }
+        dummySurfaceTexture = null;
     }
 
     public static void stopProjectionToken() {
@@ -444,16 +471,26 @@ public class SentinelGuardService extends Service {
         }
     }
 
-    private boolean isScreenUnlocked() {
+    private boolean isScreenInteractive() {
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-            if (pm != null && !pm.isInteractive()) return false;
-            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
-            if (km != null && km.isKeyguardLocked()) return false;
-            return true;
+            return pm == null || pm.isInteractive();
         } catch (Exception e) {
             return true;
         }
+    }
+
+    private boolean isKeyguardLocked() {
+        try {
+            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            return km != null && km.isKeyguardLocked();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean isScreenUnlocked() {
+        return isScreenInteractive() && !isKeyguardLocked();
     }
 
     private void createChannel() {
@@ -512,6 +549,35 @@ public class SentinelGuardService extends Service {
                 } catch (Exception ignored) {
                 }
             }
+            // Request a fresh live fix when cached fix is missing or older than 45 seconds
+            boolean isStale = best == null || (System.currentTimeMillis() - best.getTime() > 45_000L);
+            if (isStale && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                final Location[] fresh = new Location[1];
+                String activeProvider = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+                        ? LocationManager.NETWORK_PROVIDER
+                        : (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                                && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                                ? LocationManager.GPS_PROVIDER
+                                : "");
+                if (!activeProvider.isEmpty()) {
+                    CountDownLatch latch = new CountDownLatch(1);
+                    CancellationSignal cs = new CancellationSignal();
+                    try {
+                        lm.getCurrentLocation(activeProvider, cs, getMainExecutor(), loc -> {
+                            fresh[0] = loc;
+                            latch.countDown();
+                        });
+                        if (!latch.await(2500L, TimeUnit.MILLISECONDS)) {
+                            cs.cancel();
+                        }
+                    } catch (Exception ignored) {
+                        cs.cancel();
+                    }
+                    if (fresh[0] != null && (best == null || fresh[0].getTime() >= best.getTime())) {
+                        best = fresh[0];
+                    }
+                }
+            }
             return best;
         } catch (Exception e) {
             return null;
@@ -553,7 +619,13 @@ public class SentinelGuardService extends Service {
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             if (!prefs.getBoolean(KEY_LIVE_APP_MONITOR, true)) return;
-            if (!isScreenUnlocked()) return;
+            if (!isScreenInteractive()) return;
+
+            // Even when screen lock is NOT opened, capture and check the Lock Screen viewer!
+            if (isKeyguardLocked()) {
+                tryBackgroundFaceCapture("Lock Screen (Phone Locked)", "android.lockscreen");
+                return;
+            }
 
             if (hasUsageStatsPermission(this)) {
                 UsageStatsManager usm = (UsageStatsManager) getSystemService(Context.USAGE_STATS_SERVICE);
@@ -827,11 +899,18 @@ public class SentinelGuardService extends Service {
 
     private void tryBackgroundFaceCapture(String appName, String pkgName) {
         long nowMs = System.currentTimeMillis();
-        long minGap = (nowMs - lastNonOwnerMs < 180_000L && !appName.equals(lastCapturedAppName))
-                ? 20_000L
-                : MIN_FACE_CAPTURE_GAP_MS;
+        boolean onLockScreen = "android.lockscreen".equals(pkgName) || isKeyguardLocked();
+        long minGap = onLockScreen
+                ? MIN_LOCKSCREEN_CAPTURE_GAP_MS
+                : ((nowMs - lastNonOwnerMs < 180_000L && !appName.equals(lastCapturedAppName))
+                        ? 20_000L
+                        : MIN_FACE_CAPTURE_GAP_MS);
         if (nowMs - lastFaceCaptureMs < minGap) return;
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        if (!cameraBusy.compareAndSet(false, true)) {
+            Log.i(TAG, "Skipping still check while Camera2 is busy (" + appName + ")");
             return;
         }
         lastFaceCaptureMs = nowMs;
@@ -866,7 +945,10 @@ public class SentinelGuardService extends Service {
             if (chosenId == null && manager.getCameraIdList().length > 0) {
                 chosenId = manager.getCameraIdList()[0];
             }
-            if (chosenId == null) return;
+            if (chosenId == null) {
+                cameraBusy.set(false);
+                return;
+            }
             final int finalSensorOrient = sensorOrient;
 
             final ImageReader warmupReader = ImageReader.newInstance(640, 480, ImageFormat.YUV_420_888, 2);
@@ -914,11 +996,13 @@ public class SentinelGuardService extends Service {
                     try { if (openedCam[0] != null) openedCam[0].close(); } catch (Exception ignored) {}
                     try { warmupReader.close(); } catch (Exception ignored) {}
                     try { reader.close(); } catch (Exception ignored) {}
+                    cameraBusy.set(false);
                     return;
                 }
                 try { if (openedCam[0] != null) openedCam[0].close(); } catch (Exception ignored) {}
                 try { warmupReader.close(); } catch (Exception ignored) {}
                 try { reader.close(); } catch (Exception ignored) {}
+                cameraBusy.set(false);
             };
 
             reader.setOnImageAvailableListener(imgReader -> {
@@ -951,6 +1035,7 @@ public class SentinelGuardService extends Service {
                         try { if (openedCam[0] != null) openedCam[0].close(); } catch (Exception ignored) {}
                         try { warmupReader.close(); } catch (Exception ignored) {}
                         try { reader.close(); } catch (Exception ignored) {}
+                        cameraBusy.set(false);
                     });
                 }
             }, cameraHandler);
@@ -1019,6 +1104,7 @@ public class SentinelGuardService extends Service {
                 }
             }, cameraHandler);
         } catch (Exception ex) {
+            cameraBusy.set(false);
             lastFaceCheckStatus = "Camera open failed: " + ex.getMessage();
             Log.e(TAG, lastFaceCheckStatus);
         }
@@ -1119,17 +1205,21 @@ public class SentinelGuardService extends Service {
                 }
                 long clipDurationMs = clipSeconds * 1000L;
                 if (isNonOwner) {
-                    if (wantScreenRecord && (activeProjection != null || projectionResultData != null)) {
+                    boolean lockedNow = isKeyguardLocked();
+                    boolean hasProj = activeProjection != null || projectionResultData != null;
+                    if (wantScreenRecord && !lockedNow && hasProj) {
                         mediaExecutor.execute(() ->
                                 tryRecordNonOwnerScreenClip(unknownPersonId, faceIncidentId, appName, pkgName, clipDurationMs)
                         );
-                    } else if (wantScreenshot && (activeProjection != null || projectionResultData != null)) {
+                    } else if (wantScreenRecord) {
+                        // Lock Screen OR Android OS revoked MediaProjection on lock -> record 8s Front-Camera intruder MP4!
+                        mediaExecutor.execute(() ->
+                                tryRecordCameraIntruderVideo(unknownPersonId, faceIncidentId, appName, pkgName, 8000L)
+                        );
+                    } else if (wantScreenshot && !lockedNow && hasProj) {
                         mediaExecutor.execute(() ->
                                 captureWholeScreenScreenshot(unknownPersonId, appName, pkgName)
                         );
-                    } else if (wantScreenRecord) {
-                        lastScreenRecordStatus = "Intruder detected, but Screen Recording permission needs 1-tap re-arm in Guard.";
-                        Log.w(TAG, lastScreenRecordStatus);
                     }
                 }
             }
@@ -1183,14 +1273,14 @@ public class SentinelGuardService extends Service {
             for (int i = 0; i < 15 && !gotFrame.get(); i++) {
                 Thread.sleep(100L);
             }
-            persistentDisplay.setSurface(null);
+            persistentDisplay.setSurface(dummyIdleSurface);
             if (jpegOut[0] != null && jpegOut[0].length > 500) {
                 uploadScreenScreenshot(jpegOut[0], unknownPersonId, appName, pkgName);
             }
         } catch (Exception ex) {
             Log.e(TAG, "captureWholeScreenScreenshot error: " + ex.getMessage());
         } finally {
-            try { if (persistentDisplay != null) persistentDisplay.setSurface(null); } catch (Exception ignored) {}
+            try { if (persistentDisplay != null) persistentDisplay.setSurface(dummyIdleSurface); } catch (Exception ignored) {}
             try { if (snapReader != null) snapReader.close(); } catch (Exception ignored) {}
         }
     }
@@ -1299,13 +1389,13 @@ public class SentinelGuardService extends Service {
                     }
                 }
                 try {
-                    // Flush EOS into MP4 before detaching surface so static screens never lose moov box
+                    // Flush EOS into MP4 before returning surface to idle dummySurfaceTexture
                     recorder.stop();
                 } catch (Exception stopEx) {
                     Log.w(TAG, "MediaRecorder stop warning: " + stopEx.getMessage());
                 }
                 try {
-                    if (persistentDisplay != null) persistentDisplay.setSurface(null);
+                    if (persistentDisplay != null) persistentDisplay.setSurface(dummyIdleSurface);
                 } catch (Exception ignored) {
                 }
                 if (outFile.exists() && outFile.length() > 1500) {
@@ -1317,7 +1407,7 @@ public class SentinelGuardService extends Service {
                 Log.e(TAG, "Screen record attempt (" + width + "x" + height + ") failed: " + lastErr);
             } finally {
                 try {
-                    if (persistentDisplay != null) persistentDisplay.setSurface(null);
+                    if (persistentDisplay != null) persistentDisplay.setSurface(dummyIdleSurface);
                 } catch (Exception ignored) {
                 }
                 try {
@@ -1330,13 +1420,16 @@ public class SentinelGuardService extends Service {
         lastScreenRecordMs = System.currentTimeMillis();
 
         if (recorded && outFile.exists() && outFile.length() > 1500) {
-            Log.i(TAG, "Recorded MP4 size=" + outFile.length() + " bytes (" + appName + ")");
-            uploadScreenVideo(outFile, unknownPersonId, faceIncidentId, appName, pkgName);
+            Log.i(TAG, "Recorded Screen MP4 size=" + outFile.length() + " bytes (" + appName + ")");
+            uploadScreenVideo(outFile, unknownPersonId, faceIncidentId, appName, pkgName, "screen");
         } else {
             SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             if (!lastErr.isEmpty()) {
-                lastScreenRecordStatus = "Recording failed (" + lastErr + ") — capturing screenshot fallback";
+                lastScreenRecordStatus = "Screen recording failed (" + lastErr + ") — capturing camera & screenshot fallback";
                 Log.w(TAG, lastScreenRecordStatus);
+            }
+            if (unknownPersonId > 0 || faceIncidentId > 0) {
+                tryRecordCameraIntruderVideo(unknownPersonId, faceIncidentId, appName, pkgName, 8000L);
             }
             if (prefs.getBoolean(KEY_AUTO_SCREENSHOT, true)) {
                 captureWholeScreenScreenshot(unknownPersonId, appName, pkgName);
@@ -1348,7 +1441,151 @@ public class SentinelGuardService extends Service {
         }
     }
 
-    private void uploadScreenVideo(File videoFile, int unknownPersonId, int faceIncidentId, String appName, String pkgName) {
+    private void tryRecordCameraIntruderVideo(int unknownPersonId, int faceIncidentId, String appName, String pkgName, long durationMs) {
+        long nowMs = System.currentTimeMillis();
+        if (isScreenRecording || (nowMs - lastScreenRecordMs < MIN_SCREEN_RECORD_GAP_MS)) return;
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        for (int wait = 0; wait < 20; wait++) {
+            if (cameraBusy.compareAndSet(false, true)) break;
+            if (wait == 19) {
+                Log.w(TAG, "Camera2 busy — skipped camera video clip (" + appName + ")");
+                return;
+            }
+            try { Thread.sleep(150L); } catch (InterruptedException ignored) {}
+        }
+
+        long targetMs = Math.max(5_000L, Math.min(durationMs, 12_000L));
+        acquireBriefWakeLock(targetMs + 15_000L);
+        isScreenRecording = true;
+        lastScreenRecordMs = System.currentTimeMillis();
+        File outFile = new File(getCacheDir(), "intruder-cam-" + System.currentTimeMillis() + ".mp4");
+        MediaRecorder recorder = null;
+        CameraDevice camDevice = null;
+        CameraCaptureSession camSession = null;
+        try {
+            CameraManager manager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
+            if (manager == null) return;
+            String chosenId = null;
+            int sensorOrient = 270;
+            for (String id : manager.getCameraIdList()) {
+                CameraCharacteristics ch = manager.getCameraCharacteristics(id);
+                Integer facing = ch.get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == CameraCharacteristics.LENS_FACING_FRONT) {
+                    chosenId = id;
+                    Integer ori = ch.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                    sensorOrient = ori != null ? ori : 270;
+                    break;
+                }
+            }
+            if (chosenId == null && manager.getCameraIdList().length > 0) {
+                chosenId = manager.getCameraIdList()[0];
+            }
+            if (chosenId == null) return;
+
+            if (outFile.exists()) outFile.delete();
+            recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? new MediaRecorder(this) : new MediaRecorder();
+            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setOutputFile(outFile.getAbsolutePath());
+            recorder.setVideoSize(640, 480);
+            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+            recorder.setVideoEncodingBitRate(700_000);
+            recorder.setVideoFrameRate(15);
+            recorder.setOrientationHint(sensorOrient % 360);
+            recorder.prepare();
+
+            final Surface recSurface = recorder.getSurface();
+            final CameraDevice[] camOut = new CameraDevice[1];
+            final CameraCaptureSession[] sessOut = new CameraCaptureSession[1];
+            final CountDownLatch readyLatch = new CountDownLatch(1);
+            final AtomicBoolean openOk = new AtomicBoolean(false);
+
+            manager.openCamera(chosenId, new CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(@NonNull CameraDevice camera) {
+                    camOut[0] = camera;
+                    try {
+                        CaptureRequest.Builder recReq = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
+                        recReq.addTarget(recSurface);
+                        recReq.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON);
+                        recReq.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO);
+                        recReq.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO);
+                        camera.createCaptureSession(Arrays.asList(recSurface), new CameraCaptureSession.StateCallback() {
+                            @Override
+                            public void onConfigured(@NonNull CameraCaptureSession session) {
+                                sessOut[0] = session;
+                                try {
+                                    session.setRepeatingRequest(recReq.build(), null, cameraHandler);
+                                    openOk.set(true);
+                                } catch (Exception ex) {
+                                    Log.e(TAG, "Camera video repeating error: " + ex.getMessage());
+                                }
+                                readyLatch.countDown();
+                            }
+
+                            @Override
+                            public void onConfigureFailed(@NonNull CameraCaptureSession session) {
+                                readyLatch.countDown();
+                            }
+                        }, cameraHandler);
+                    } catch (Exception ex) {
+                        Log.e(TAG, "Camera video session build error: " + ex.getMessage());
+                        readyLatch.countDown();
+                    }
+                }
+
+                @Override
+                public void onDisconnected(@NonNull CameraDevice camera) {
+                    camOut[0] = camera;
+                    readyLatch.countDown();
+                }
+
+                @Override
+                public void onError(@NonNull CameraDevice camera, int error) {
+                    camOut[0] = camera;
+                    Log.w(TAG, "Camera video open error=" + error);
+                    readyLatch.countDown();
+                }
+            }, cameraHandler);
+
+            readyLatch.await(4000L, TimeUnit.MILLISECONDS);
+            camDevice = camOut[0];
+            camSession = sessOut[0];
+            if (!openOk.get() || camDevice == null || camSession == null) {
+                lastScreenRecordStatus = "Camera2 intruder video unavailable right now.";
+                return;
+            }
+            recorder.start();
+            lastScreenRecordStatus = "Recording " + (targetMs / 1000L) + "s Front-Camera intruder video (" + appName + ")...";
+            Log.i(TAG, lastScreenRecordStatus);
+            Thread.sleep(targetMs);
+            try { camSession.stopRepeating(); } catch (Exception ignored) {}
+            try {
+                recorder.stop();
+            } catch (Exception stopEx) {
+                Log.w(TAG, "Camera MediaRecorder stop warning: " + stopEx.getMessage());
+            }
+            if (outFile.exists() && outFile.length() > 1500) {
+                Log.i(TAG, "Recorded Camera MP4 size=" + outFile.length() + " bytes (" + appName + ")");
+                uploadScreenVideo(outFile, unknownPersonId, faceIncidentId, appName, pkgName, "camera");
+            }
+        } catch (Exception ex) {
+            lastScreenRecordStatus = "Camera video failed: " + ex.getMessage();
+            Log.e(TAG, lastScreenRecordStatus);
+        } finally {
+            try { if (camSession != null) camSession.close(); } catch (Exception ignored) {}
+            try { if (camDevice != null) camDevice.close(); } catch (Exception ignored) {}
+            try { if (recorder != null) recorder.release(); } catch (Exception ignored) {}
+            try { outFile.delete(); } catch (Exception ignored) {}
+            isScreenRecording = false;
+            lastScreenRecordMs = System.currentTimeMillis();
+            cameraBusy.set(false);
+        }
+    }
+
+    private void uploadScreenVideo(File videoFile, int unknownPersonId, int faceIncidentId, String appName, String pkgName, String videoSource) {
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             String apiBase = prefs.getString(KEY_API_BASE, "");
@@ -1389,6 +1626,7 @@ public class SentinelGuardService extends Service {
                 writeFormField(os, boundary, "latitude", lat);
                 writeFormField(os, boundary, "longitude", lon);
                 writeFormField(os, boundary, "recent_apps", formatRecentAppsSummary());
+                writeFormField(os, boundary, "video_source", videoSource != null ? videoSource : "screen");
 
                 String fileHeader = "--" + boundary + "\r\n"
                         + "Content-Disposition: form-data; name=\"file\"; filename=\"non-owner-screen.mp4\"\r\n"
@@ -1410,7 +1648,8 @@ public class SentinelGuardService extends Service {
                 Log.w(TAG, "Screen video upload HTTP " + respCode + ": " + errBody);
             }
             conn.disconnect();
-            lastScreenRecordStatus = "Uploaded " + Math.max(1, videoBytes.length / 1024) + " KB MP4 (HTTP " + respCode + ")";
+            String prefix = "camera".equals(videoSource) ? "Uploaded Camera MP4 (" : "Uploaded Screen MP4 (";
+            lastScreenRecordStatus = prefix + Math.max(1, videoBytes.length / 1024) + " KB, HTTP " + respCode + ")";
             Log.i(TAG, lastScreenRecordStatus);
         } catch (Exception ex) {
             lastScreenRecordStatus = "Upload failed: " + ex.getMessage();

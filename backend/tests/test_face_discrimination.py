@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import AsyncMock, patch
 
 import numpy as np
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageOps
 from sqlalchemy import create_engine, select
@@ -16,8 +16,10 @@ from sqlalchemy.pool import StaticPool
 from app.api.guard import router as guard_router
 from app.core.security import current_user, hash_password
 from app.database import Base, get_db
-from app.models import GuardSettings, IntrusionIncident, User
+from app.models import GuardSettings, IntrusionIncident, LiveLocationState, SecurityEvent, User
+from app.services.email import alert_email
 from app.services.face import compute_face_signature, face_similarity, is_same_face
+from app.services.notify import record_event
 
 
 def _draw_face_jpeg(
@@ -201,3 +203,66 @@ class FaceDiscriminationTests(TestCase):
             self.assertEqual(vid_inc.kind, "video")
             self.assertIn("Chrome", vid_inc.app_name)
             self.assertIn("WhatsApp, Gallery", vid_inc.app_name)
+
+        # Upload lock-screen front-camera fallback video with GPS coords
+        res_cam_video = self.client.post(
+            "/api/v1/guard/device-monitor/video",
+            files={"file": ("cam.mp4", fake_mp4, "video/mp4")},
+            data={
+                "unknown_person_id": str(body_stranger["unknown_person_id"]),
+                "face_incident_id": str(body_stranger["incident_id"]),
+                "app_name": "Lock Screen (Phone Locked)",
+                "package_name": "android.lockscreen",
+                "video_source": "camera",
+                "latitude": "12.9716",
+                "longitude": "77.5946",
+            },
+        )
+        self.assertEqual(res_cam_video.status_code, 200, res_cam_video.text)
+        cam_vid_id = res_cam_video.json()["incident_id"]
+        with self.sessions() as db:
+            cam_inc = db.scalar(select(IntrusionIncident).where(IntrusionIncident.id == cam_vid_id))
+            self.assertIsNotNone(cam_inc)
+            self.assertEqual(cam_inc.kind, "video")
+            self.assertIn("Front-Camera Video", cam_inc.device_label)
+            self.assertEqual(cam_inc.latitude, "12.9716")
+            self.assertEqual(cam_inc.longitude, "77.5946")
+
+    def test_record_event_and_alert_email_always_include_map_link(self):
+        import asyncio
+
+        html_out, text_out = alert_email(
+            "Intruder Alert",
+            ["Unrecognized face detected."],
+            "Open ZolGuard",
+            map_url="https://maps.google.com/?q=17.3850,78.4867",
+            coords_label="17.3850, 78.4867",
+        )
+        self.assertIn("https://maps.google.com/?q=17.3850,78.4867", html_out)
+        self.assertIn("Open Detection Location on Google Maps", html_out)
+        self.assertIn("Location Map: https://maps.google.com/?q=17.3850,78.4867", text_out)
+
+        with self.sessions() as db:
+            db.add(LiveLocationState(user_id=self.user.id, latitude="17.3850", longitude="78.4867"))
+            db.commit()
+            bg = BackgroundTasks()
+            with patch("app.services.notify.hub.publish", new_callable=AsyncMock), patch(
+                "app.services.notify.send_email"
+            ) as mock_send:
+                ev = asyncio.run(
+                    record_event(
+                        db,
+                        self.user,
+                        "Lock Screen Intruder",
+                        "high",
+                        "Unknown face detected on lock screen.",
+                        background=bg,
+                        email=True,
+                    )
+                )
+                self.assertIn("https://maps.google.com/?q=17.3850,78.4867", ev.description)
+                self.assertEqual(len(bg.tasks), 1)
+                task = bg.tasks[0]
+                self.assertIn("Open Detection Location on Google Maps", task.args[2])
+                self.assertIn("https://maps.google.com/?q=17.3850,78.4867", task.args[3])
+                self.assertFalse(mock_send.called)  # queued cleanly on BackgroundTasks

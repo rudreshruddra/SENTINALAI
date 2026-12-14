@@ -5,6 +5,7 @@ import {
   CheckCheck,
   CheckCircle2,
   CircleAlert,
+  ExternalLink,
   HeartPulse,
   MapPin,
   Radio,
@@ -113,6 +114,26 @@ function classifyPhase(alert: Alert): PhaseKey {
   return 'device'
 }
 
+function extractMapCoords(text: string): { lat: number; lon: number; url: string } | null {
+  const mapMatch = text.match(/https?:\/\/maps\.google\.com\/\?q=([-\d.]+),([-\d.]+)/i)
+  if (mapMatch) {
+    const lat = Number(mapMatch[1])
+    const lon = Number(mapMatch[2])
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      return { lat, lon, url: `https://maps.google.com/?q=${lat},${lon}` }
+    }
+  }
+  const gpsMatch = text.match(/GPS:\s*([-\d.]+),\s*([-\d.]+)/i)
+  if (gpsMatch) {
+    const lat = Number(gpsMatch[1])
+    const lon = Number(gpsMatch[2])
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      return { lat, lon, url: `https://maps.google.com/?q=${lat},${lon}` }
+    }
+  }
+  return null
+}
+
 type ThreatsMirror = {
   statusFilter: 'all' | 'unreviewed' | 'urgent'
   phaseFilter: 'all' | PhaseKey
@@ -125,6 +146,7 @@ export function Threats() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'unreviewed' | 'urgent'>(initialMirror?.statusFilter ?? 'all')
   const [phaseFilter, setPhaseFilter] = useState<'all' | PhaseKey>(initialMirror?.phaseFilter ?? 'all')
   const [searchFilter, setSearchFilter] = useState<IssueFilterState>(initialMirror?.searchFilter ?? EMPTY_ISSUE_FILTER)
+  const [expandedMapIds, setExpandedMapIds] = useState<Record<number, boolean>>({})
 
   useEffect(() => {
     return subscribeLiveMirror<ThreatsMirror>('threats_filter', (data) => {
@@ -357,6 +379,8 @@ export function Threats() {
                     {items.map((alert) => {
                       const isHigh = alert.severity === 'critical' || alert.severity === 'high'
                       const isMed = alert.severity === 'medium'
+                      const coords = extractMapCoords(alert.description)
+                      const showInlineMap = Boolean(coords && expandedMapIds[alert.id])
                       return (
                         <article
                           key={alert.id}
@@ -381,6 +405,42 @@ export function Threats() {
                               </span>
                             </div>
                             <p className="mt-1 text-sm text-slate-300">{alert.description}</p>
+                            {coords && (
+                              <div className="mt-2 space-y-2">
+                                <div className="flex flex-wrap items-center gap-2 text-xs">
+                                  <span className="inline-flex items-center gap-1 rounded border border-cyan/30 bg-cyan/10 px-2 py-0.5 text-cyan">
+                                    <MapPin size={12} /> {coords.lat.toFixed(5)}, {coords.lon.toFixed(5)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedMapIds((prev) => ({ ...prev, [alert.id]: !prev[alert.id] }))
+                                    }
+                                    className="rounded border border-lime/35 bg-lime/10 px-2 py-0.5 font-medium text-lime hover:bg-lime/20"
+                                  >
+                                    {showInlineMap ? 'Hide Map' : 'Show Map'}
+                                  </button>
+                                  <a
+                                    href={coords.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 rounded border border-white/15 bg-white/5 px-2 py-0.5 font-medium text-white hover:bg-white/10"
+                                  >
+                                    <ExternalLink size={12} /> Open Google Maps
+                                  </a>
+                                </div>
+                                {showInlineMap && (
+                                  <div className="overflow-hidden rounded-lg border border-cyan/30">
+                                    <iframe
+                                      title={`Detection map #${alert.id}`}
+                                      className="h-48 w-full border-0"
+                                      loading="lazy"
+                                      src={`https://www.openstreetmap.org/export/embed.html?bbox=${coords.lon - 0.004},${coords.lat - 0.003},${coords.lon + 0.004},${coords.lat + 0.003}&layer=mapnik&marker=${coords.lat},${coords.lon}`}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            )}
                             <p className="mt-1.5 text-xs text-slate-500">{formatLocalDateTime(alert.occurred_at)}</p>
                           </div>
                           <div className="flex shrink-0 items-center gap-2">

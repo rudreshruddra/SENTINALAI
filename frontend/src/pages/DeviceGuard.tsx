@@ -1187,9 +1187,9 @@ export function DeviceGuard() {
               </label>
               <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
                 <span>
-                  <strong className="text-cyan">Live Device Monitor (1-Min Face Check + Apps Used)</strong>
+                  <strong className="text-cyan">Live Device Monitor (Lock Screen + Apps Used)</strong>
                   <span className="block text-[11px] text-slate-400">
-                    Continuously checks camera every ~45–60s when unlocked (both inside ZolGuard and across all apps) and archives unrecognized face captures into Evidence &amp; Map with geotag details.
+                    Checks front camera immediately on Lock Screen wake (even before unlocking) and every ~35s across all opened apps — saving intruder face photos + live GPS map pins to Evidence &amp; Map.
                   </span>
                 </span>
                 <input
@@ -1221,9 +1221,9 @@ export function DeviceGuard() {
               </div>
               <label className="flex items-center justify-between gap-2 rounded-md bg-black/30 px-2.5 py-2 text-xs text-slate-200">
                 <span>
-                  <strong className="text-amber-300">Whole-Phone Screen Recording (All Apps &amp; Background)</strong>
+                  <strong className="text-amber-300">Intruder Video Proof (Whole-Phone Screen + Lock-Screen Camera MP4)</strong>
                   <span className="block text-[11px] text-slate-400">
-                    Stays silently armed (never records Owner). When an unauthorized person is detected — inside or outside ZolGuard — records whole-phone MP4 clips, saves them to Evidence &amp; Map, and emails both the video &amp; intruder face photo to Gmail.
+                    Stays silently armed (never records Owner). Records Whole-Phone Screen MP4s across all apps when unlocked &amp; armed, and automatically records 8s Front-Camera intruder MP4s on Lock Screen or after OS lock — emailing video + photo + Google Maps link to Gmail.
                   </span>
                 </span>
                 <input

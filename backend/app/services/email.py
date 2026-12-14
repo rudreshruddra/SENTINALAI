@@ -37,11 +37,31 @@ def code_email(title: str, intro: str, code: str, minutes: int) -> tuple[str, st
     return _layout(title, body), text
 
 
-def alert_email(title: str, lines: list[str], action: str | None = None) -> tuple[str, str]:
+def alert_email(
+    title: str,
+    lines: list[str],
+    action: str | None = None,
+    *,
+    map_url: str | None = None,
+    coords_label: str | None = None,
+) -> tuple[str, str]:
     body = "".join(_paragraph(line) for line in lines)
+    if map_url:
+        loc_chip = html.escape(coords_label) if coords_label else "Pinned coordinates"
+        safe_url = html.escape(map_url, quote=True)
+        body += (
+            f'<div style="margin:16px 0;padding:14px 16px;background:#0d1117;border:1px solid rgba(34,211,238,.35);border-radius:10px">'
+            f'<div style="font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#22d3ee;font-weight:700;margin-bottom:6px">Detection Location</div>'
+            f'<div style="font-size:13px;color:#e2e8f0;margin-bottom:10px">GPS: {loc_chip}</div>'
+            f'<a href="{safe_url}" target="_blank" rel="noopener noreferrer" '
+            f'style="display:inline-block;padding:10px 16px;background:#10b981;color:#0d1117;font-weight:700;font-size:13px;text-decoration:none;border-radius:8px">'
+            f'Open Detection Location on Google Maps</a>'
+            f'</div>'
+        )
     if action:
         body += f'<p style="margin:18px 0 0;padding:12px 14px;background:rgba(255,61,31,.12);border-left:3px solid #ff3d1f;color:#fff6ef">{html.escape(action)}</p>'
-    text = title + "\n\n" + "\n".join(lines) + (f"\n\n{action}" if action else "")
+    map_text = f"\n\nLocation Map: {map_url}" if map_url else ""
+    text = title + "\n\n" + "\n".join(lines) + map_text + (f"\n\n{action}" if action else "")
     return _layout(title, body), text
 
 

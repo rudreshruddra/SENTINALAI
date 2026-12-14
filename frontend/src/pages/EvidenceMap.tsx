@@ -815,20 +815,31 @@ export function EvidenceMap() {
                   </p>
 
                   {item.latitude && item.longitude && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setSelectedCoords({
-                          lat: Number(item.latitude),
-                          lon: Number(item.longitude),
-                          label: `Evidence #${item.id} (${item.kind})`,
-                        })
-                      }
-                      className="inline-flex items-center gap-1 text-xs text-cyan hover:underline"
-                    >
-                      <MapPin className="h-3.5 w-3.5" />
-                      Plot on map ({Number(item.latitude).toFixed(4)}, {Number(item.longitude).toFixed(4)})
-                    </button>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedCoords({
+                            lat: Number(item.latitude),
+                            lon: Number(item.longitude),
+                            label: `Evidence #${item.id} (${item.kind})`,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 text-xs text-cyan hover:underline"
+                      >
+                        <MapPin className="h-3.5 w-3.5" />
+                        Plot on map ({Number(item.latitude).toFixed(4)}, {Number(item.longitude).toFixed(4)})
+                      </button>
+                      <a
+                        href={`https://maps.google.com/?q=${item.latitude},${item.longitude}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-lime hover:underline"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Google Maps
+                      </a>
+                    </div>
                   )}
                 </div>
 

@@ -806,6 +806,7 @@ async def check_location_guard(body: LocationGuardIn, background: BackgroundTask
         f"{actor_label} moved the device to another location. {reason}",
         background=background, email=guard.email_alerts, notify_admins=True,
         action="Device access was automatically locked. Review Device Guard immediately.",
+        latitude=str(body.latitude), longitude=str(body.longitude),
     )
     incident = IntrusionIncident(
         user_id=user.id,
@@ -822,12 +823,14 @@ async def check_location_guard(body: LocationGuardIn, background: BackgroundTask
 @router.post("/incidents/note")
 async def record_incident_note(body: IncidentNoteIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
     guard = guard_for(db, user)
+    lat, lon = _best_gps_for_user(db, user, "", "")
     incident = IntrusionIncident(user_id=user.id, kind="attempt", attempts=body.attempts,
-                                 device_label=body.device_label[:160], alarm_triggered=body.alarm)
+                                 device_label=body.device_label[:160], latitude=lat[:32], longitude=lon[:32], alarm_triggered=body.alarm)
     db.add(incident); db.commit(); db.refresh(incident)
     await record_event(db, user, "Intruder attempt recorded", "high",
                        f"{body.attempts} wrong PIN attempts on {body.device_label or 'your device'} ({body.reason}).",
-                       background=background, email=guard.email_alerts, notify_admins=True, extra={"incident_id": incident.id})
+                       background=background, email=guard.email_alerts, notify_admins=True,
+                       extra={"incident_id": incident.id}, latitude=lat, longitude=lon)
     return incident_payload(incident)
 
 class PowerEventIn(BaseModel):
@@ -851,13 +854,19 @@ async def record_power_event(body: PowerEventIn, background: BackgroundTasks, us
     }
     title = title_map.get(body.event_type, "Device power state alert")
     sev = "medium" if body.event_type == "test_shutdown" else "high"
+    lat_val, lon_val = _best_gps_for_user(
+        db,
+        user,
+        str(body.latitude) if body.latitude is not None else "",
+        str(body.longitude) if body.longitude is not None else "",
+    )
     incident = IntrusionIncident(
         user_id=user.id,
         kind="power",
         attempts=1,
         device_label=f"{body.device_label} ({body.actor}){batt_str}"[:160],
-        latitude=str(body.latitude)[:32] if body.latitude is not None else "",
-        longitude=str(body.longitude)[:32] if body.longitude is not None else "",
+        latitude=lat_val[:32],
+        longitude=lon_val[:32],
         alarm_triggered=body.event_type != "test_shutdown",
     )
     db.add(incident); db.commit(); db.refresh(incident)
@@ -866,6 +875,7 @@ async def record_power_event(body: PowerEventIn, background: BackgroundTasks, us
         f"{body.actor} triggered '{body.event_type}' on {body.device_label}{loc_str}{batt_str}. Last-gasp telemetry preserved.",
         background=background, email=guard.email_alerts, notify_admins=True,
         extra={"incident_id": incident.id, "event_type": body.event_type},
+        latitude=lat_val, longitude=lon_val,
     )
     return {"ok": True, "incident_id": incident.id, "event_type": body.event_type, "recorded_at": now().isoformat()}
 
@@ -1327,7 +1337,9 @@ async def upload_incident(background: BackgroundTasks, file: UploadFile = File(.
     await record_event(db, user, f"Intruder {what} captured{who_tag}", "high",
                        f"After {attempts} wrong PIN attempts on {device_label or 'your device'}, SentinelAI captured a {what} of {person.label if person else 'the person'} trying to unlock it.{location}",
                        background=background, email=guard.email_alerts, notify_admins=True, attachments=attachments,
-                       action="Open Unknown Persons or Evidence & Map in SentinelAI to review.", extra={"incident_id": incident.id, "unknown_person_id": person.id if person else None})
+                       action="Open Unknown Persons or Evidence & Map in SentinelAI to review.",
+                       extra={"incident_id": incident.id, "unknown_person_id": person.id if person else None},
+                       latitude=latitude, longitude=longitude)
     return incident_payload(incident)
 
 @router.get("/incidents")
@@ -1541,6 +1553,7 @@ async def upload_log_face(
                     attachments=[(f"owner-pin-intruder-{log.id}.{ext}", data, content_type)],
                     action="Review the capture in Evidence & Map and change your Master PIN immediately.",
                     extra={"incident_id": owner_inc.id, "owner_mismatch": True, "unknown_person_id": person.id},
+                    latitude=latitude, longitude=longitude,
                 )
     elif log.outcome == "granted" and log.grant_id:
         readable, read_reason = check_face_readability(data)
@@ -1629,13 +1642,15 @@ async def duress_beacon(background: BackgroundTasks, file: UploadFile | None = F
             (folder / filename).write_bytes(data)
             save_vault_blob(db, user.id, f"evidence:{filename}", data, content_type)
             attachments = [(filename, data, content_type)]
+    lat_val, lon_val = _best_gps_for_user(db, user, latitude, longitude)
     incident = IntrusionIncident(user_id=user.id, kind="photo" if filename else "attempt", attempts=0, evidence_file=filename, content_type=content_type,
-                                 device_label=device_label[:160], latitude=latitude[:32], longitude=longitude[:32], alarm_triggered=False)
+                                 device_label=device_label[:160], latitude=lat_val[:32], longitude=lon_val[:32], alarm_triggered=False)
     db.add(incident); db.commit(); db.refresh(incident)
-    maps = f" Location: https://maps.google.com/?q={latitude},{longitude}" if latitude and longitude else ""
+    maps = f" Location: https://maps.google.com/?q={lat_val},{lon_val}" if lat_val and lon_val else ""
     await record_event(db, user, "Duress Beacon Evidence", "critical",
                        f"Silent duress evidence captured on {device_label or 'device'}.{maps}",
-                       background=background, email=True, notify_admins=True, attachments=attachments, extra={"incident_id": incident.id})
+                       background=background, email=True, notify_admins=True, attachments=attachments,
+                       extra={"incident_id": incident.id}, latitude=lat_val, longitude=lon_val)
     return {"ok": True, "incident_id": incident.id}
 
 @router.get("/logs/{log_id}/face")
@@ -1713,7 +1728,8 @@ async def record_device_monitor_activity(
     sensitive_keywords = ("whatsapp", "instagram", "gallery", "photos", "settings", "bank", "pay", "mail", "messages", "contacts", "files", "chrome")
     lower_pkg = f"{body.app_name} {body.package_name}".lower()
     is_sensitive = any(k in lower_pkg for k in sensitive_keywords)
-    loc_str = f" · GPS: {body.latitude}, {body.longitude}" if (body.latitude and body.longitude) else ""
+    lat_val, lon_val = _best_gps_for_user(db, user, body.latitude, body.longitude)
+    loc_str = f" · GPS: {lat_val}, {lon_val}" if (lat_val and lon_val) else ""
     title = (
         f"Live Device Monitor: Phone unlocked"
         if body.event_kind == "device_unlocked"
@@ -1726,6 +1742,8 @@ async def record_device_monitor_activity(
         title,
         "medium" if is_sensitive else "low",
         desc,
+        latitude=lat_val,
+        longitude=lon_val,
     )
     return {"ok": True, "sensitive": is_sensitive}
 
@@ -1826,6 +1844,8 @@ async def record_device_monitor_snapshot(
             "stealth": bool(guard.stealth_non_owner),
             "alarm_triggered": False,
         },
+        latitude=latitude,
+        longitude=longitude,
     )
     return {
         "ok": True,
@@ -1852,6 +1872,7 @@ async def record_device_monitor_video(
     longitude: str = Form(""),
     landmarks_json: str = Form(""),
     recent_apps: str = Form(""),
+    video_source: str = Form("screen"),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -1884,6 +1905,8 @@ async def record_device_monitor_video(
     save_vault_blob(db, user.id, f"evidence:{fname}", content, content_type)
 
     recent_clean = recent_apps.strip()
+    is_cam_video = video_source.strip().lower() == "camera"
+    video_kind_label = "Front-Camera Video" if is_cam_video else "Screen Video"
     combined_app = f"{app_name} · Apps: {recent_clean}"[:120] if recent_clean else app_name[:120]
     inc = IntrusionIncident(
         user_id=user.id,
@@ -1893,7 +1916,7 @@ async def record_device_monitor_video(
         attempts=1,
         evidence_file=fname,
         content_type=content_type,
-        device_label=f"{person.label if person else 'Non-Owner'} Screen Video ({app_name}) · {device_label}"[:160],
+        device_label=f"{person.label if person else 'Non-Owner'} {video_kind_label} ({app_name}) · {device_label}"[:160],
         latitude=latitude[:32],
         longitude=longitude[:32],
         alarm_triggered=False,
@@ -1932,23 +1955,36 @@ async def record_device_monitor_video(
     loc_str = f" · GPS: {latitude}, {longitude}" if (latitude and longitude) else ""
     apps_used_str = f" Apps used on device: {recent_clean}." if recent_clean else ""
     guard = guard_for(db, user)
+    event_title = (
+        f"Intruder Front-Camera Video Proof ({who}) · {app_name}"
+        if is_cam_video
+        else f"Intruder Screen Video Proof ({who}) · {app_name}"
+    )
+    event_desc = (
+        f"Recorded live front-camera video of {who} on {app_name} ({package_name or 'android'}) on {device_label}{loc_str}.{apps_used_str} Both the video and captured face photo are saved in Evidence & Map."
+        if is_cam_video
+        else f"Recorded background mobile screen activity video for {who} while using {app_name} ({package_name or 'android'}) on {device_label}{loc_str}.{apps_used_str} Both the video and captured face photo are saved in Evidence & Map."
+    )
     await record_event(
         db,
         user,
-        f"Intruder Screen Video Proof ({who}) · {app_name}",
+        event_title,
         "high",
-        f"Recorded background mobile screen activity video for {who} while using {app_name} ({package_name or 'android'}) on {device_label}{loc_str}.{apps_used_str} Both the video and captured face photo are saved in Evidence & Map.",
+        event_desc,
         background=background,
         email=guard.email_alerts,
         attachments=email_attachments or None,
-        action="Open Evidence & Map in ZolGuard to play the screen recording and inspect the captured intruder photo.",
+        action="Open Evidence & Map in ZolGuard to play the video recording and inspect the captured intruder photo.",
         extra={
             "incident_id": inc.id,
             "face_incident_id": face_inc.id if face_inc else None,
             "unknown_person_id": person.id if person else None,
+            "video_source": "camera" if is_cam_video else "screen",
             "stealth": bool(guard.stealth_non_owner),
             "alarm_triggered": False,
         },
+        latitude=latitude,
+        longitude=longitude,
     )
     return {"ok": True, "incident_id": inc.id, "unknown_person_id": person.id if person else None}
 
@@ -2028,5 +2064,7 @@ async def record_device_monitor_screenshot(
             "stealth": bool(guard.stealth_non_owner),
             "alarm_triggered": False,
         },
+        latitude=latitude,
+        longitude=longitude,
     )
     return {"ok": True, "incident_id": inc.id, "unknown_person_id": person.id if person else None}
