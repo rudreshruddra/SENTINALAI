@@ -179,6 +179,19 @@ export function EvidenceMap() {
     void client.invalidateQueries({ queryKey: ['live-context'] })
   }
 
+  const markAsOwner = async (incidentId: number) => {
+    setError('')
+    try {
+      const { data } = await api.post<{ learned_angles?: number }>(`/guard/incidents/${incidentId}/mark-owner`)
+      setNotice(
+        `Marked as Primary Holder (Owner) — learned this lighting/angle (${data?.learned_angles || 1} / 8 saved) and deleted the false alert.`,
+      )
+      refreshAll()
+    } catch (err) {
+      setError(apiError(err, 'Could not learn face angle from this snapshot.'))
+    }
+  }
+
   const captureLiveEvidence = async (kind: 'photo' | 'video') => {
     setError('')
     setNotice('')
@@ -830,6 +843,15 @@ export function EvidenceMap() {
                       className="inline-flex items-center gap-1 rounded-lg border border-cyan/30 bg-cyan/10 px-2.5 py-1.5 text-xs font-medium text-cyan hover:bg-cyan/20"
                     >
                       <Download className="h-3.5 w-3.5" /> Save Proof
+                    </button>
+                  )}
+                  {item.has_evidence && item.kind === 'photo' && (
+                    <button
+                      type="button"
+                      onClick={() => void markAsOwner(item.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-lime/35 bg-lime/10 px-2.5 py-1.5 text-xs font-medium text-lime hover:bg-lime/20"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" /> It&apos;s Me (Learn Face)
                     </button>
                   )}
                   <button

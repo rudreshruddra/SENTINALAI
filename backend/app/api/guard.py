@@ -184,10 +184,10 @@ def _authorized_face_match(db: Session, user: User, captured_sig: str) -> str | 
         if profile
         else 0.0
     )
-    if owner_score >= 0.42:
+    if owner_score >= 0.36:
         return "Owner"
     for grant in active_grants(db, user):
-        if grant.face_signature and (is_same_face(captured_sig, grant.face_signature) or face_similarity(captured_sig, grant.face_signature) >= 0.45):
+        if grant.face_signature and (is_same_face(captured_sig, grant.face_signature) or face_similarity(captured_sig, grant.face_signature) >= 0.42):
             return grant.name
     return None
 
@@ -1293,6 +1293,57 @@ def review_incident(incident_id: int, user: User = Depends(current_user), db: Se
     item.reviewed = True; db.commit()
     return {"ok": True}
 
+@router.post("/incidents/{incident_id}/mark-owner")
+def mark_incident_as_owner(
+    incident_id: int,
+    x_zolguard_role: str | None = Header(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """Owner confirms a captured snapshot was actually themselves — teaches this lighting/angle
+    to their Owner Biometric Profile and removes the false threat snapshot."""
+    _require_holder_role(x_zolguard_role)
+    item = db.get(IntrusionIncident, incident_id)
+    if not item or item.user_id != user.id:
+        raise HTTPException(404, "Incident not found")
+    learned = 0
+    img_bytes: bytes | None = None
+    if item.evidence_file:
+        p = evidence_path(item)
+        if p.exists():
+            img_bytes = p.read_bytes()
+        else:
+            found = read_vault_blob(db, f"evidence:{item.evidence_file}")
+            if found:
+                img_bytes = found[0]
+    if img_bytes and item.kind == "photo":
+        sig = compute_face_signature(img_bytes)
+        if sig:
+            profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
+            if not profile:
+                profile = UserProfile(user_id=user.id)
+                db.add(profile)
+            try:
+                items = json.loads(profile.face_signatures_json or "[]")
+                if not isinstance(items, list):
+                    items = []
+            except Exception:
+                items = []
+            if profile.face_signature and profile.face_signature not in items:
+                items.insert(0, profile.face_signature)
+            if sig not in items:
+                items.append(sig)
+            items = items[-8:]
+            profile.face_signatures_json = json.dumps(items)
+            learned = len(items)
+    if item.evidence_file:
+        evidence_path(item).unlink(missing_ok=True)
+        delete_vault_blob(db, f"evidence:{item.evidence_file}")
+    db.delete(item)
+    db.commit()
+    return {"ok": True, "learned_angles": learned}
+
+
 @router.delete("/incidents/{incident_id}")
 def delete_incident(incident_id: int, x_zolguard_role: str | None = Header(default=None), user: User = Depends(current_user), db: Session = Depends(get_db)):
     _require_holder_role(x_zolguard_role)
@@ -1576,6 +1627,7 @@ async def record_device_monitor_snapshot(
     device_label: str = Form("Android Device"),
     latitude: str = Form(""),
     longitude: str = Form(""),
+    landmarks_json: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -1592,7 +1644,7 @@ async def record_device_monitor_snapshot(
         # Ignore pitch-dark pocket / covered camera frames instead of raising false unknown-user threats
         return {"ok": True, "unreadable": True, "reason": read_reason, "is_owner": False, "is_non_owner": False, "saved_threat": False}
 
-    captured_sig = compute_face_signature(content)
+    captured_sig = compute_face_signature(content, parse_landmark_vector(landmarks_json))
     authorized_actor = _authorized_face_match(db, user, captured_sig)
     if authorized_actor:
         return {"ok": True, "is_owner": True, "is_non_owner": False, "authorized_actor": authorized_actor, "saved_threat": False}
@@ -1666,6 +1718,7 @@ async def record_device_monitor_video(
     device_label: str = Form("Android Device"),
     latitude: str = Form(""),
     longitude: str = Form(""),
+    landmarks_json: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -1774,6 +1827,7 @@ async def record_device_monitor_screenshot(
     device_label: str = Form("Android Device"),
     latitude: str = Form(""),
     longitude: str = Form(""),
+    landmarks_json: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):

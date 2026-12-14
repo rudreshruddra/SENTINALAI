@@ -43,7 +43,7 @@ export function FaceCapture({
     async function acquireStream(): Promise<MediaStream> {
       try {
         return await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: facing }, width: { ideal: 1280, min: 640 }, height: { ideal: 720, min: 480 } },
+          video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
         })
       } catch {

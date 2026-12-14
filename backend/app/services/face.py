@@ -150,7 +150,7 @@ def face_similarity(sig_a: str, sig_b: str) -> float:
     best_g = 0.0
     for ca in candidates_a:
         for cb in candidates_b:
-            s = _shift_cosine(ca, cb, max_shift=3)
+            s = _shift_cosine(ca, cb, max_shift=4)
             if s > best_g:
                 best_g = s
 
@@ -162,7 +162,8 @@ def face_similarity(sig_a: str, sig_b: str) -> float:
     h2 = np.asarray(b["hist"], dtype=np.float32)
     hc = float(np.minimum(h1, h2).sum())
 
-    visual_score = 0.50 * best_g + 0.25 * max(0.0, bc) + 0.25 * hc
+    # Prioritize lighting- and background-invariant structural facial shape over room/shirt color
+    visual_score = 0.72 * best_g + 0.14 * max(0.0, bc) + 0.14 * hc
     lm_a = a.get("lm")
     lm_b = b.get("lm")
     if isinstance(lm_a, list) and isinstance(lm_b, list) and len(lm_a) == len(lm_b) and len(lm_a) >= 12:

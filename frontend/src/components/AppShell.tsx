@@ -392,14 +392,26 @@ export function AppShell() {
     }
   }, [client, guestSession, handoffSession, locked])
 
-  // Continuous 1-minute live face verification while ZolGuard workspace is open, unlocked, and Primary Holder enrollment is complete
+  // Continuous live face check inside ZolGuard ONLY when not verified as Primary Holder (Owner)
+  // (Prevents false self-captures & self-alerts while the Owner is actively using Settings/Guard/Evidence)
   useEffect(() => {
     const prefs = loadPersistentShieldPrefs()
     if (!prefs.liveAppMonitor || locked || !ownerSetupReady) return
+    if (!isGuestRestricted && sessionStorage.getItem('sentinel_guard_unlocked') === '1') return
     let stopped = false
     let useBackNext = false
     const checkFaceInsideApp = async () => {
-      if (stopped || document.visibilityState !== 'visible' || locked || (window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen) return
+      if (
+        stopped ||
+        document.visibilityState !== 'visible' ||
+        locked ||
+        (window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen ||
+        (!isGuestRestricted && sessionStorage.getItem('sentinel_guard_unlocked') === '1') ||
+        location.pathname.startsWith('/app/settings') ||
+        location.pathname.startsWith('/app/guard')
+      ) {
+        return
+      }
       if (!navigator.mediaDevices?.getUserMedia) return
       const currentPrefs = loadPersistentShieldPrefs()
       const mode = currentPrefs.monitorCamera || 'front'
