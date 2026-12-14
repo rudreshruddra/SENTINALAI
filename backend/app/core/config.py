@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     jwt_secret: str = "development-only-change-me"
     access_token_days: int = 7
 
+    ollama_base_url: str = ""
+    ollama_model: str = "llama3.2:3b"
     openrouter_api_key: str | None = None
     openrouter_model: str = "openai/gpt-4.1-mini"
 

@@ -256,10 +256,10 @@ def _authorized_face_match(db: Session, user: User, captured_sig: str) -> tuple[
         if profile
         else 0.0
     )
-    if owner_score >= 0.60:
+    if owner_score >= 0.56:
         return "Owner", owner_score
     for grant in active_grants(db, user):
-        if grant.face_signature and face_similarity(captured_sig, grant.face_signature) >= 0.62:
+        if grant.face_signature and face_similarity(captured_sig, grant.face_signature) >= 0.60:
             return grant.name, owner_score
     return None, owner_score
 

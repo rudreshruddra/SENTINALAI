@@ -134,6 +134,12 @@ class FaceDiscriminationTests(TestCase):
         self.assertFalse(is_same_face(sig_ref, sig_int_a))
         self.assertFalse(is_same_face(sig_ref, sig_int_b))
 
+        # Dual-scale check: Owner enrolled WITHOUT face_bbox (legacy / It's Me) still matches live ML Kit WITH face_bbox!
+        sig_legacy_no_bbox = compute_face_signature(owner_ref)
+        self.assertGreaterEqual(face_similarity(sig_legacy_no_bbox, sig_dark), 0.60)
+        self.assertLess(face_similarity(sig_legacy_no_bbox, sig_int_a), 0.54)
+        self.assertLess(face_similarity(sig_legacy_no_bbox, sig_int_b), 0.54)
+
     def test_device_monitor_snapshot_and_video_detects_intruder(self):
         bbox_str = f"{70/320:.4f},{50/320:.4f},{250/320:.4f},{270/320:.4f}"
         owner_bytes = _draw_face_jpeg(skin=(210, 165, 130), bg=(235, 235, 240), hair=(30, 25, 20), beard=True)
@@ -266,3 +272,44 @@ class FaceDiscriminationTests(TestCase):
                 self.assertIn("Open Detection Location on Google Maps", task.args[2])
                 self.assertIn("https://maps.google.com/?q=17.3850,78.4867", task.args[3])
                 self.assertFalse(mock_send.called)  # queued cleanly on BackgroundTasks
+
+    def test_ai_service_uses_ollama_when_configured(self):
+        import asyncio
+        from types import SimpleNamespace
+        from app.services.ai import AIService
+
+        fake_settings = SimpleNamespace(
+            ollama_base_url="http://localhost:11434",
+            ollama_model="llama3.2:3b",
+            openrouter_api_key=None,
+            openrouter_model="openai/gpt-4.1-mini",
+            frontend_url="http://localhost:5173",
+        )
+
+        class FakeResp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {"choices": [{"message": {"content": "Ollama local guidance active."}}]}
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, json=None, headers=None):
+                self.last_url = url
+                self.last_model = (json or {}).get("model")
+                return FakeResp()
+
+        with patch("app.services.ai.get_settings", return_value=fake_settings), patch(
+            "app.services.ai.httpx.AsyncClient", FakeClient
+        ):
+            ans = asyncio.run(AIService().ask("How do I secure my Android phone?", 85))
+            self.assertEqual(ans, "Ollama local guidance active.")

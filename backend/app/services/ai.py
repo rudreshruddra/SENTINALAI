@@ -37,7 +37,8 @@ INTRO_MESSAGE = (
 class AIService:
     async def ask(self, message: str, score: int, history: list | None = None, *, local_override: str | None = None) -> str:
         settings = get_settings()
-        if not settings.openrouter_api_key:
+        ollama_url = (settings.ollama_base_url or "").strip().rstrip("/")
+        if not ollama_url and not settings.openrouter_api_key:
             return local_override if local_override is not None else self._local_guidance(message, score)
 
         messages: list[dict] = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -48,24 +49,37 @@ class AIService:
                 messages.append({"role": role, "content": str(content)[:4000]})
         messages.append({"role": "user", "content": f"(Account context: SentinelAI security score {score}/100.)\n\n{message}"})
 
-        payload = {"model": settings.openrouter_model, "max_tokens": 700, "messages": messages}
-        headers = {
-            "Authorization": f"Bearer {settings.openrouter_api_key}",
-            "HTTP-Referer": settings.frontend_url or "https://sentinelai.app",
-            "X-Title": "SentinelAI",
-        }
+        # 1. Local / Self-Hosted Ollama (OpenAI-compatible /v1/chat/completions, zero API key required)
+        if ollama_url:
+            ollama_endpoint = ollama_url if ollama_url.endswith("/v1/chat/completions") else f"{ollama_url}/v1/chat/completions"
+            ollama_payload = {"model": settings.ollama_model or "llama3.2:3b", "max_tokens": 700, "messages": messages}
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0)) as client:
+                    response = await client.post(ollama_endpoint, json=ollama_payload)
+                    response.raise_for_status()
+                    answer = (response.json()["choices"][0]["message"]["content"] or "").strip()
+                    if answer:
+                        return answer
+            except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
+                logger.warning("Ollama request failed; checking cloud/local fallback: %s", error)
 
-        try:
-            # Free providers can be busy. Return local guidance promptly instead
-            # of making the screen appear unresponsive.
-            async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=6.0)) as client:
-                response = await client.post("https://openrouter.ai/api/v1/chat/completions", json=payload, headers=headers)
-                response.raise_for_status()
-                answer = (response.json()["choices"][0]["message"]["content"] or "").strip()
-                if answer:
-                    return answer
-        except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
-            logger.warning("OpenRouter request failed; using local guidance: %s", error)
+        # 2. Cloud OpenRouter fallback (for Render free tier when local Ollama is not configured)
+        if settings.openrouter_api_key:
+            payload = {"model": settings.openrouter_model, "max_tokens": 700, "messages": messages}
+            headers = {
+                "Authorization": f"Bearer {settings.openrouter_api_key}",
+                "HTTP-Referer": settings.frontend_url or "https://sentinelai.app",
+                "X-Title": "SentinelAI",
+            }
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=6.0)) as client:
+                    response = await client.post("https://openrouter.ai/api/v1/chat/completions", json=payload, headers=headers)
+                    response.raise_for_status()
+                    answer = (response.json()["choices"][0]["message"]["content"] or "").strip()
+                    if answer:
+                        return answer
+            except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as error:
+                logger.warning("OpenRouter request failed; using local guidance: %s", error)
 
         return local_override if local_override is not None else self._local_guidance(message, score)
 
