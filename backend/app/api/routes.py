@@ -99,11 +99,25 @@ async def upload_avatar(
         trust_device_id(db, user, x_device_id)
     else:
         require_trusted_device_for_profile_edit(db, user, x_device_id)
-    raw_ct = (file.content_type or "image/jpeg").split(";")[0].strip().lower()
-    content_type = raw_ct if raw_ct in {"image/jpeg", "image/png", "image/webp"} else "image/jpeg"
+    raw_ct = (file.content_type or "").split(";")[0].strip().lower()
+    if raw_ct == "image/jpg":
+        raw_ct = "image/jpeg"
     content = await file.read()
     if not content: raise HTTPException(400, "Captured image was empty. Please retry.")
     if len(content) > 5_000_000: raise HTTPException(413, "Image must be smaller than 5 MB")
+    if raw_ct in {"image/jpeg", "image/png", "image/webp"}:
+        content_type = raw_ct
+    elif raw_ct in {"", "application/octet-stream"}:
+        if content[:3] == b"\xff\xd8\xff":
+            content_type = "image/jpeg"
+        elif content[:8] == b"\x89PNG\r\n\x1a\n":
+            content_type = "image/png"
+        elif content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+            content_type = "image/webp"
+        else:
+            raise HTTPException(415, "Use JPEG, PNG, or WebP images.")
+    else:
+        raise HTTPException(415, "Use JPEG, PNG, or WebP images.")
     extension = {"image/jpeg":"jpg", "image/png":"png", "image/webp":"webp"}[content_type]
     filename = f"{user.id}-{uuid4().hex}.{extension}"
     try:

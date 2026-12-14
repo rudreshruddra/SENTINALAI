@@ -17,6 +17,8 @@ jobs:
         with:
           node-version: '22'
       - name: Build Android debug APK
+        env:
+          VITE_API_URL: /api/v1
         run: |
           npm ci --prefix frontend
           npm run --prefix frontend android:sync

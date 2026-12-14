@@ -496,11 +496,25 @@ async def upload_owner_face(
         trust_device_id(db, user, x_device_id)
     else:
         require_trusted_device_for_profile_edit(db, user, x_device_id)
-    raw_ct = (file.content_type or "image/jpeg").split(";")[0].strip().lower()
-    content_type = raw_ct if raw_ct in {"image/jpeg", "image/png", "image/webp"} else "image/jpeg"
+    raw_ct = (file.content_type or "").split(";")[0].strip().lower()
+    if raw_ct == "image/jpg":
+        raw_ct = "image/jpeg"
     data = await file.read()
     if not data or len(data) > 5_000_000:
         raise HTTPException(413, "Face photo must be under 5 MB.")
+    if raw_ct in {"image/jpeg", "image/png", "image/webp"}:
+        content_type = raw_ct
+    elif raw_ct in {"", "application/octet-stream"}:
+        if data[:3] == b"\xff\xd8\xff":
+            content_type = "image/jpeg"
+        elif data[:8] == b"\x89PNG\r\n\x1a\n":
+            content_type = "image/png"
+        elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            content_type = "image/webp"
+        else:
+            raise HTTPException(415, "Use JPEG, PNG, or WebP images.")
+    else:
+        raise HTTPException(415, "Use JPEG, PNG, or WebP images.")
     sig = compute_face_signature(
         data,
         parse_landmark_vector(landmarks_json),
