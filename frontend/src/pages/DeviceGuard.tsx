@@ -24,7 +24,7 @@ import { FaceCapture } from '../components/FaceCapture'
 import { EMPTY_ISSUE_FILTER, IssueSearchBar, matchesIssueFilter, type IssueFilterState } from '../components/IssueSearchBar'
 import { OwnerFaceEnrollModal } from '../components/OwnerFaceEnrollModal'
 import { PowerOffShieldCard } from '../components/PowerOffShieldCard'
-import { SecureImage } from '../components/SecureImage'
+import { SecureImage, clearSecureMediaCache } from '../components/SecureImage'
 import { TrustDeviceOtpModal, isNewDeviceOtpRequiredError } from '../components/TrustDeviceOtpModal'
 import { API_ORIGIN, api, apiError, fetchAccessLogFaceBlobUrl } from '../lib/api'
 import {
@@ -329,23 +329,30 @@ export function DeviceGuard() {
   })
 
   const uploadOwnerFace = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({ file, pin }: { file: File; pin?: string }) => {
       const dual = await verifyDualLockIfActive(guard.data?.biometric_lock_enabled, 'Verify Biometrics to update Primary Biometric Identity')
       if (!dual.allowed) throw new Error(dual.error || 'Fingerprint required.')
-      let activePin = sessionStorage.getItem('zolguard_session_pin') || ''
+      const activePin = (pin || sessionStorage.getItem('zolguard_session_pin') || '').trim()
       if (guard.data?.configured && !activePin) {
-        const entered = window.prompt('Enter your active Master Security PIN to authorize saving your Primary Face:')
-        if (!entered) throw new Error('Master Security PIN is required before updating Primary Biometric Photo.')
-        activePin = entered.trim()
+        throw new Error('Enter your active Master Security PIN to authorize saving your Primary Face.')
       }
       const fd = new FormData()
       fd.append('file', file)
       const headers: Record<string, string> = {}
       if (activePin) headers['x-master-pin'] = activePin
-      return api.post('/guard/owner-face', fd, { headers })
+      try {
+        const res = await api.post('/guard/owner-face', fd, { headers })
+        if (activePin) sessionStorage.setItem('zolguard_session_pin', activePin)
+        return res
+      } catch (err) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (status === 401) sessionStorage.removeItem('zolguard_session_pin')
+        throw new Error(apiError(err, 'Could not save Primary Biometric face.'))
+      }
     },
     onSuccess: () => {
-      setFeedback({ kind: 'ok', text: 'Primary Biometric Identity locked with your active Master Security PIN.' })
+      clearSecureMediaCache()
+      setFeedback({ kind: 'ok', text: 'Primary Biometric Identity saved permanently in Vault.' })
       void client.invalidateQueries({ queryKey: ['guard'] })
       void client.invalidateQueries({ queryKey: ['me'] })
     },
@@ -818,7 +825,10 @@ export function DeviceGuard() {
               </div>
               <FaceCapture
                 previewUrl={draft.owner_face_path ? `${API_ORIGIN}/api/v1/me/avatar` : null}
-                onCapture={(file) => uploadOwnerFace.mutate(file)}
+                requireMasterPin={Boolean(guard.data?.configured)}
+                onCapture={async (file, _preview, pin) => {
+                  await uploadOwnerFace.mutateAsync({ file, pin })
+                }}
                 label="Quick Single Photo Update"
               />
             </div>

@@ -99,15 +99,22 @@ async def upload_avatar(
         trust_device_id(db, user, x_device_id)
     else:
         require_trusted_device_for_profile_edit(db, user, x_device_id)
-    if file.content_type not in {"image/jpeg", "image/png", "image/webp"}: raise HTTPException(415, "Use a JPEG, PNG, or WebP image")
+    raw_ct = (file.content_type or "image/jpeg").split(";")[0].strip().lower()
+    content_type = raw_ct if raw_ct in {"image/jpeg", "image/png", "image/webp"} else "image/jpeg"
     content = await file.read()
+    if not content: raise HTTPException(400, "Captured image was empty. Please retry.")
     if len(content) > 5_000_000: raise HTTPException(413, "Image must be smaller than 5 MB")
-    extension = {"image/jpeg":"jpg", "image/png":"png", "image/webp":"webp"}[file.content_type]
-    filename = f"{user.id}-{uuid4().hex}.{extension}"; (UPLOAD_DIR / filename).write_bytes(content)
+    extension = {"image/jpeg":"jpg", "image/png":"png", "image/webp":"webp"}[content_type]
+    filename = f"{user.id}-{uuid4().hex}.{extension}"
+    try:
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        (UPLOAD_DIR / filename).write_bytes(content)
+    except OSError:
+        pass
     sig = compute_face_signature(content)
     profile = profile_for(db, user)
     profile.avatar_path = f"/uploads/{filename}"
-    save_vault_blob(db, user.id, profile.avatar_path, content, file.content_type)
+    save_vault_blob(db, user.id, profile.avatar_path, content, content_type)
     profile.face_signature = sig
     try:
         items = json.loads(profile.face_signatures_json or "[]")

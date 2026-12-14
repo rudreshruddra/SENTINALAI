@@ -9,13 +9,17 @@ export function FaceCapture({
   previewUrl,
   onCapture,
   label = 'Assign live face',
+  requireMasterPin = false,
 }: {
   previewUrl: string | null
-  onCapture: (file: File, preview: string) => void
+  onCapture: (file: File, preview: string, pin?: string) => void | Promise<void>
   label?: string
+  requireMasterPin?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [ready, setReady] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [pinInput, setPinInput] = useState('')
   const [facing, setFacing] = useState<'user' | 'environment'>('user')
   const [error, setError] = useState('')
   const video = useRef<HTMLVideoElement>(null)
@@ -31,11 +35,18 @@ export function FaceCapture({
 
   const close = () => {
     stopCamera()
+    setSaving(false)
+    setPinInput('')
+    setError('')
     setOpen(false)
   }
 
   useEffect(() => {
     if (!open) return
+    const prevHtml = document.documentElement.style.overflow
+    const prevBody = document.body.style.overflow
+    document.documentElement.style.overflow = 'hidden'
+    document.body.style.overflow = 'hidden'
     let cancelled = false
     ;(window as { __zolguardCameraModalOpen?: boolean }).__zolguardCameraModalOpen = true
     let readyPoll: number | null = null
@@ -96,14 +107,24 @@ export function FaceCapture({
     void start()
     return () => {
       cancelled = true
+      document.documentElement.style.overflow = prevHtml
+      document.body.style.overflow = prevBody
       if (readyPoll !== null) clearInterval(readyPoll)
       stopCamera()
     }
   }, [open, facing])
 
+  const sessionPin = typeof window !== 'undefined' ? sessionStorage.getItem('zolguard_session_pin') || '' : ''
+  const needsPin = requireMasterPin && !sessionPin
+
   const capture = () => {
-    if (!video.current || !ready || video.current.videoWidth === 0) {
+    if (!video.current || !ready || video.current.videoWidth === 0 || saving) {
       setError('Camera is still starting. Wait a moment and tap Capture Face again.')
+      return
+    }
+    const activePin = (pinInput.trim() || sessionPin).trim()
+    if (requireMasterPin && activePin.length < 4) {
+      setError('Enter your active 4–8 digit Master Security PIN above to authorize saving.')
       return
     }
     const vw = video.current.videoWidth
@@ -122,17 +143,29 @@ export function FaceCapture({
     ctx.imageSmoothingQuality = 'high'
     ctx.drawImage(video.current, 0, 0, canvas.width, canvas.height)
 
-    const finalize = (blob: Blob) => {
+    const finalize = async (blob: Blob) => {
       const file = new File([blob], 'live-face.jpg', { type: 'image/jpeg' })
       const url = URL.createObjectURL(file)
-      onCapture(file, url)
-      close()
+      setSaving(true)
+      setError('')
+      try {
+        await Promise.resolve(onCapture(file, url, activePin || undefined))
+        close()
+      } catch (err) {
+        URL.revokeObjectURL(url)
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not save face photo. Verify your Master Security PIN and try again.'
+        setError(msg)
+        setSaving(false)
+      }
     }
 
     canvas.toBlob(
       (blob) => {
         if (blob && blob.size > 0) {
-          finalize(blob)
+          void finalize(blob)
           return
         }
         // Android WebView fallback via dataURL when toBlob returns null/empty
@@ -142,13 +175,13 @@ export function FaceCapture({
           const bin = atob(b64)
           const bytes = new Uint8Array(bin.length)
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
-          finalize(new Blob([bytes], { type: 'image/jpeg' }))
+          void finalize(new Blob([bytes], { type: 'image/jpeg' }))
         } catch {
           setError('Could not encode captured photo. Please try again.')
         }
       },
       'image/jpeg',
-      0.88,
+      0.94,
     )
   }
 
@@ -183,8 +216,8 @@ export function FaceCapture({
 
       {open &&
         createPortal(
-          <div className="fixed inset-0 z-[9999] grid place-items-center overflow-y-auto bg-black/85 p-4 backdrop-blur-sm">
-            <div className="glass my-auto w-full max-w-md rounded-xl p-5 shadow-2xl">
+          <div className="fixed inset-0 z-[9999] flex items-start justify-center overflow-y-auto overscroll-contain bg-black/85 p-3 backdrop-blur-sm sm:items-center sm:p-4">
+            <div className="glass my-auto w-full max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-xl p-4 shadow-2xl sm:p-5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <UserCheck size={18} className="text-cyan" />
@@ -195,9 +228,25 @@ export function FaceCapture({
                 </button>
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                Ask the person requesting access to look directly into the front camera, then tap Capture Face.
+                Look directly into the camera, enter your Master PIN if prompted, then tap Capture Face.
               </p>
-              <div className="relative mt-4 overflow-hidden rounded-lg bg-[#0b0f14]">
+              {needsPin && (
+                <div className="mt-3">
+                  <label className="mb-1 block text-[11px] font-medium text-amber-200">
+                    Active Master Security PIN (required to save)
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={pinInput}
+                    onChange={(e) => setPinInput(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Enter 4–8 digit Master PIN"
+                    className="w-full text-sm tracking-widest"
+                  />
+                </div>
+              )}
+              <div className="relative mt-3 overflow-hidden rounded-lg bg-[#0b0f14]">
                 <video
                   ref={video}
                   poster={TRANSPARENT_POSTER}
@@ -211,7 +260,7 @@ export function FaceCapture({
                   onLoadedData={() => setReady(true)}
                   onCanPlay={() => setReady(true)}
                   onPlaying={() => setReady(true)}
-                  className="aspect-square max-h-[55vh] w-full bg-[#0b0f14] object-cover"
+                  className="aspect-square max-h-[36dvh] w-full bg-[#0b0f14] object-cover sm:max-h-[45dvh]"
                 />
                 {!ready && !error && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[#0b0f14] text-xs text-slate-300">
@@ -245,10 +294,10 @@ export function FaceCapture({
                   <button
                     type="button"
                     onClick={capture}
-                    disabled={!ready}
+                    disabled={!ready || saving}
                     className="rounded-md bg-cyan px-4 py-2 text-xs font-semibold text-ink disabled:opacity-50"
                   >
-                    Capture Face
+                    {saving ? 'Saving to Vault...' : 'Capture Face'}
                   </button>
                 </div>
               </div>

@@ -422,9 +422,8 @@ async def upload_owner_face(
         trust_device_id(db, user, x_device_id)
     else:
         require_trusted_device_for_profile_edit(db, user, x_device_id)
-    content_type = (file.content_type or "").split(";")[0].strip().lower()
-    if content_type not in {"image/jpeg", "image/png", "image/webp"}:
-        raise HTTPException(415, "Use a JPEG, PNG, or WebP image.")
+    raw_ct = (file.content_type or "image/jpeg").split(";")[0].strip().lower()
+    content_type = raw_ct if raw_ct in {"image/jpeg", "image/png", "image/webp"} else "image/jpeg"
     data = await file.read()
     if not data or len(data) > 5_000_000:
         raise HTTPException(413, "Face photo must be under 5 MB.")
@@ -432,10 +431,13 @@ async def upload_owner_face(
     for grant in db.scalars(select(AccessGrant).where(AccessGrant.user_id == user.id, AccessGrant.active == True)).all():  # noqa: E712
         if grant.face_signature and is_same_face(sig, grant.face_signature):
             raise HTTPException(409, f"Security conflict: This face is already assigned to accessed user '{grant.name}'. Revoke them first or use the Owner's face.")
-    faces_dir = BACKEND_DIR / "uploads" / "faces"; faces_dir.mkdir(parents=True, exist_ok=True)
     ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[content_type]
     filename = f"owner-{user.id}-{uuid4().hex}.{ext}"
-    (faces_dir / filename).write_bytes(data)
+    try:
+        faces_dir = BACKEND_DIR / "uploads" / "faces"; faces_dir.mkdir(parents=True, exist_ok=True)
+        (faces_dir / filename).write_bytes(data)
+    except OSError:
+        pass
     face_url = f"/uploads/faces/{filename}"
     save_vault_blob(db, user.id, face_url, data, content_type)
     profile = db.scalar(select(UserProfile).where(UserProfile.user_id == user.id))
@@ -556,12 +558,15 @@ async def enroll_owner_face_pack(
     if not sigs:
         raise HTTPException(422, "Could not extract clear Owner face features. Ensure good front lighting and retry.")
 
-    faces_dir = BACKEND_DIR / "uploads" / "faces"
-    faces_dir.mkdir(parents=True, exist_ok=True)
     lead_bytes, lead_ct = raw_frames[0]
     ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[lead_ct]
     filename = f"owner-{user.id}-{uuid4().hex}.{ext}"
-    (faces_dir / filename).write_bytes(lead_bytes)
+    try:
+        faces_dir = BACKEND_DIR / "uploads" / "faces"
+        faces_dir.mkdir(parents=True, exist_ok=True)
+        (faces_dir / filename).write_bytes(lead_bytes)
+    except OSError:
+        pass
     face_url = f"/uploads/faces/{filename}"
     save_vault_blob(db, user.id, face_url, lead_bytes, lead_ct)
 
