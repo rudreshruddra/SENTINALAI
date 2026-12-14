@@ -457,13 +457,9 @@ public class SentinelGuardService extends Service {
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(payload.getBytes(StandardCharsets.UTF_8));
             }
-            int respCode = conn.getResponseCode();
+            conn.getResponseCode();
             conn.disconnect();
-            lastScreenRecordStatus = "Uploaded " + Math.max(1, videoBytes.length / 1024) + " KB MP4 (HTTP " + respCode + ")";
-            Log.i(TAG, lastScreenRecordStatus);
-        } catch (Exception ex) {
-            lastScreenRecordStatus = "Upload failed: " + ex.getMessage();
-            Log.e(TAG, lastScreenRecordStatus);
+        } catch (Exception ignored) {
         }
     }
 
@@ -558,13 +554,9 @@ public class SentinelGuardService extends Service {
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(payload.getBytes(StandardCharsets.UTF_8));
             }
-            int respCode = conn.getResponseCode();
+            conn.getResponseCode();
             conn.disconnect();
-            lastScreenRecordStatus = "Uploaded " + Math.max(1, videoBytes.length / 1024) + " KB MP4 (HTTP " + respCode + ")";
-            Log.i(TAG, lastScreenRecordStatus);
-        } catch (Exception ex) {
-            lastScreenRecordStatus = "Upload failed: " + ex.getMessage();
-            Log.e(TAG, lastScreenRecordStatus);
+        } catch (Exception ignored) {
         }
     }
 
@@ -953,13 +945,9 @@ public class SentinelGuardService extends Service {
                 os.write(jpegBytes);
                 os.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
             }
-            int respCode = conn.getResponseCode();
+            conn.getResponseCode();
             conn.disconnect();
-            lastScreenRecordStatus = "Uploaded " + Math.max(1, videoBytes.length / 1024) + " KB MP4 (HTTP " + respCode + ")";
-            Log.i(TAG, lastScreenRecordStatus);
-        } catch (Exception ex) {
-            lastScreenRecordStatus = "Upload failed: " + ex.getMessage();
-            Log.e(TAG, lastScreenRecordStatus);
+        } catch (Exception ignored) {
         }
     }
 
