@@ -16,7 +16,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   UserPlus,
-  UserX,
   Users,
 } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
@@ -60,7 +59,6 @@ const userNav = [
   [LayoutDashboard, 'Overview', '/app'],
   [ShieldCheck, 'Guard', '/app/guard'],
   [MapPin, 'Evidence & Map', '/app/evidence'],
-  [UserX, 'Folders', '/app/folders'],
   [Radio, 'Live', '/app/live'],
   [HeartPulse, 'Safety', '/app/safety'],
   [ShieldAlert, 'Threats', '/app/threats'],
@@ -450,7 +448,6 @@ export function AppShell() {
           }
           const { data } = await api.post<{ is_non_owner?: boolean }>('/guard/device-monitor/snapshot', form)
           if (data?.is_non_owner) {
-            void client.invalidateQueries({ queryKey: ['unknown-users'] })
             void client.invalidateQueries({ queryKey: ['guard-incidents'] })
             void client.invalidateQueries({ queryKey: ['guard-map-status'] })
             void client.invalidateQueries({ queryKey: ['alerts'] })
@@ -482,8 +479,7 @@ export function AppShell() {
     }) => {
       if (payload.type === 'state_sync') {
         const p = payload.path || ''
-        if (p.includes('/guard/incidents') || p.includes('/guard/unknown-users') || p.includes('/guard/device-monitor')) {
-          void client.invalidateQueries({ queryKey: ['unknown-users'] })
+        if (p.includes('/guard/incidents') || p.includes('/guard/device-monitor')) {
           void client.invalidateQueries({ queryKey: ['guard-incidents'] })
           void client.invalidateQueries({ queryKey: ['guard-map-status'] })
         } else if (p.includes('/guard/grants') || p.includes('/guard/quick-handoff')) {
@@ -519,7 +515,6 @@ export function AppShell() {
         void client.invalidateQueries({ queryKey: ['alerts'] })
         void client.invalidateQueries({ queryKey: ['dashboard'] })
         void client.invalidateQueries({ queryKey: ['guard-incidents'] })
-        void client.invalidateQueries({ queryKey: ['unknown-users'] })
         void client.invalidateQueries({ queryKey: ['admin-overview'] })
         void notifyDevice(payload.title ?? 'ZolGuard Security Alert', payload.description ?? 'New security activity recorded.')
         const title = (payload.title ?? '').toLowerCase()
@@ -603,7 +598,7 @@ export function AppShell() {
           void client.invalidateQueries({ queryKey: ['guard-map-status'] })
           void client.invalidateQueries({ queryKey: ['guard-logs'] })
           void client.invalidateQueries({ queryKey: ['alerts'] })
-          if (['/app/guard', '/app/evidence', '/app/folders', '/app/settings', '/admin'].some((p) => location.pathname.startsWith(p))) {
+          if (['/app/guard', '/app/evidence', '/app/settings', '/admin'].some((p) => location.pathname.startsWith(p))) {
             navigate('/app')
           }
         }}
@@ -692,7 +687,7 @@ export function AppShell() {
               }
             }}
             aria-label="Refresh workspace"
-            title="Refresh live alerts, photos & folders"
+            title="Refresh live alerts & evidence"
             className="flex items-center gap-1 rounded-md border border-cyan/30 bg-cyan/10 px-2.5 py-1.5 text-xs font-semibold text-cyan hover:bg-cyan/20"
           >
             <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} />
@@ -883,7 +878,7 @@ export function AppShell() {
             </div>
           )}
           {isGuestRestricted &&
-          ['/app/guard', '/app/evidence', '/app/folders', '/app/threats', '/app/contacts', '/app/updates', '/app/settings', '/admin'].some((p) =>
+          ['/app/guard', '/app/evidence', '/app/threats', '/app/contacts', '/app/updates', '/app/settings', '/admin'].some((p) =>
             location.pathname.startsWith(p),
           ) ? (
             <div className="glass mx-auto mt-10 max-w-lg rounded-2xl p-8 text-center space-y-4">
@@ -892,7 +887,7 @@ export function AppShell() {
               </div>
               <h2 className="text-xl font-bold text-white">Restricted Primary Holder Vault</h2>
               <p className="text-sm text-slate-400">
-                Device Guard, Evidence &amp; Map, Subject Vault, Contacts, Threats, and Settings are strictly restricted during{' '}
+                Device Guard, Evidence &amp; Map, Contacts, Threats, and Settings are strictly restricted during{' '}
                 <strong>{handoffSession ? 'Temporary Guest Pass' : 'Accessed Guest Session'}</strong> so guests cannot alter security policies, read alerts, or delete evidence.
               </p>
               <button

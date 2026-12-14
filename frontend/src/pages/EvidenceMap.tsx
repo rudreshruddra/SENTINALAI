@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
-  FolderInput,
   MapPin,
   Navigation,
   RefreshCw,
@@ -159,18 +158,10 @@ export function EvidenceMap() {
   const [anchorLabelInput, setAnchorLabelInput] = useState('')
   const [selectedCoords, setSelectedCoords] = useState<{ lat: number; lon: number; label: string } | null>(null)
   const [evidenceFilter, setEvidenceFilter] = useState<IssueFilterState>(EMPTY_ISSUE_FILTER)
-  const [movingId, setMovingId] = useState<number | null>(null)
-  const [moveFolderId, setMoveFolderId] = useState('')
-  const [moveFolderNew, setMoveFolderNew] = useState('')
 
   const incidents = useQuery({
     queryKey: ['guard-incidents'],
     queryFn: async () => (await api.get<Incident[]>('/guard/incidents')).data,
-  })
-
-  const folders = useQuery({
-    queryKey: ['unknown-users'],
-    queryFn: async () => (await api.get<{ id: number; label: string }[]>('/guard/unknown-users')).data,
   })
 
   const mapStatus = useQuery({
@@ -181,29 +172,11 @@ export function EvidenceMap() {
   const refreshAll = () => {
     void client.invalidateQueries({ queryKey: ['guard-incidents'] })
     void client.invalidateQueries({ queryKey: ['guard-map-status'] })
-    void client.invalidateQueries({ queryKey: ['unknown-users'] })
     void client.invalidateQueries({ queryKey: ['guard-grants'] })
     void client.invalidateQueries({ queryKey: ['guard-logs'] })
     void client.invalidateQueries({ queryKey: ['guard'] })
     void client.invalidateQueries({ queryKey: ['geofences'] })
     void client.invalidateQueries({ queryKey: ['live-context'] })
-  }
-
-  const moveProofToFolder = async (incidentId: number) => {
-    setError('')
-    try {
-      const res = await api.post<{ target_label?: string }>(`/guard/incidents/${incidentId}/move`, {
-        target_folder_id: moveFolderId ? Number(moveFolderId) : null,
-        new_folder_label: moveFolderNew.trim(),
-      })
-      setMovingId(null)
-      setMoveFolderId('')
-      setMoveFolderNew('')
-      setNotice(`Moved proof into folder "${res.data?.target_label || 'Selected Folder'}".`)
-      refreshAll()
-    } catch (err) {
-      setError(apiError(err, 'Could not move proof into folder.'))
-    }
   }
 
   const captureLiveEvidence = async (kind: 'photo' | 'video') => {
@@ -732,7 +705,6 @@ export function EvidenceMap() {
               onClick={() => {
                 void client.invalidateQueries({ queryKey: ['guard-incidents'] })
                 void client.invalidateQueries({ queryKey: ['guard-map-status'] })
-                void client.invalidateQueries({ queryKey: ['unknown-users'] })
               }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-cyan/40 bg-cyan/10 px-3 py-2 text-xs font-semibold text-cyan hover:bg-cyan/20"
             >
@@ -862,53 +834,12 @@ export function EvidenceMap() {
                   )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setMovingId(movingId === item.id ? null : item.id)
-                      setMoveFolderId('')
-                      setMoveFolderNew('')
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-lime/30 bg-lime/10 px-2.5 py-1.5 text-xs font-medium text-lime hover:bg-lime/20"
-                  >
-                    <FolderInput className="h-3.5 w-3.5" /> Move
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => deleteIncident(item.id)}
                     className="ml-auto inline-flex items-center gap-1 rounded-lg border border-coral/30 bg-coral/10 px-2.5 py-1.5 text-xs font-medium text-coral hover:bg-coral/20"
                   >
                     <Trash2 className="h-3.5 w-3.5" /> Delete
                   </button>
                 </div>
-                {movingId === item.id && (
-                  <div className="space-y-2 rounded-lg border border-lime/30 bg-black/45 p-2.5 text-xs">
-                    <select
-                      value={moveFolderId}
-                      onChange={(e) => setMoveFolderId(e.target.value)}
-                      className="w-full rounded border border-white/15 bg-ink px-2 py-1.5 text-xs"
-                    >
-                      <option value="">Select existing folder...</option>
-                      {(folders.data || []).map((f) => (
-                        <option key={f.id} value={String(f.id)}>
-                          {f.label}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      placeholder="Or create new folder name..."
-                      value={moveFolderNew}
-                      onChange={(e) => setMoveFolderNew(e.target.value)}
-                      className="w-full text-xs"
-                    />
-                    <button
-                      type="button"
-                      disabled={!moveFolderId && !moveFolderNew.trim()}
-                      onClick={() => void moveProofToFolder(item.id)}
-                      className="w-full rounded bg-lime px-2.5 py-1.5 text-xs font-bold text-ink disabled:opacity-50"
-                    >
-                      Move Proof to Folder
-                    </button>
-                  </div>
-                )}
               </div>
             ))}
           </div>

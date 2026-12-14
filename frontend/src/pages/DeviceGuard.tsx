@@ -1005,7 +1005,7 @@ export function DeviceGuard() {
                 <span>
                   <strong className="text-lime">Stealth Capture (Silent Non-Owner Threat Mode)</strong>
                   <small className="block text-[11px] text-slate-400">
-                    When an unrecognized face appears, silently save photos &amp; Unknown Folders without sounding an alarm so intruders don&apos;t realize they were caught.
+                    When an unrecognized face appears, silently save photo &amp; video evidence without sounding an alarm so intruders don&apos;t realize they were caught.
                   </small>
                 </span>
                 <input
@@ -1172,7 +1172,7 @@ export function DeviceGuard() {
                 <span>
                   <strong className="text-cyan">Live Device Monitor (1-Min Face Check + Apps Used)</strong>
                   <span className="block text-[11px] text-slate-400">
-                    Continuously checks camera every ~45–60s when unlocked (both inside ZolGuard and across all apps) and automatically groups repeat unrecognized faces into Subject 1..N folders with geotag details.
+                    Continuously checks camera every ~45–60s when unlocked (both inside ZolGuard and across all apps) and archives unrecognized face captures into Evidence &amp; Map with geotag details.
                   </span>
                 </span>
                 <input
@@ -1272,11 +1272,10 @@ export function DeviceGuard() {
                       setFeedback({
                         kind: res.started ? 'ok' : 'err',
                         text: res.started
-                          ? 'Background photo check triggered — non-owner frames save automatically to Folders & Evidence.'
+                          ? 'Background photo check triggered — non-owner frames save automatically to Evidence & Map.'
                           : res.reason || 'Enable 24/7 protection & grant Camera permission first.',
                       })
                       window.setTimeout(() => {
-                        void client.invalidateQueries({ queryKey: ['unknown-users'] })
                         void client.invalidateQueries({ queryKey: ['guard-incidents'] })
                       }, 3500)
                     }}
@@ -1291,11 +1290,10 @@ export function DeviceGuard() {
                       setFeedback({
                         kind: res.started ? 'ok' : 'err',
                         text: res.started
-                          ? 'Recording 5s screen clip now — check Evidence & Folders in ~8 seconds!'
+                          ? 'Recording 5s screen clip now — check Evidence & Map in ~8 seconds!'
                           : res.reason || 'Activate Screen Recording permission above first.',
                       })
                       window.setTimeout(() => {
-                        void client.invalidateQueries({ queryKey: ['unknown-users'] })
                         void client.invalidateQueries({ queryKey: ['guard-incidents'] })
                       }, 8500)
                     }}
@@ -1583,25 +1581,22 @@ export function DeviceGuard() {
         </div>
       </section>
 
-      {/* Photo & Video Proofs live exclusively in Evidence & Map and Folders */}
+      {/* Photo & Video Proofs live exclusively in Evidence & Map */}
       <section className="glass rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <span className="grid h-10 w-10 place-items-center rounded-lg bg-cyan/15 text-cyan">
             <ShieldAlert size={20} />
           </span>
           <div>
-            <h2 className="font-semibold">Evidence &amp; Subject Folders ({incidents.data?.length ?? 0} captures)</h2>
+            <h2 className="font-semibold">Evidence &amp; Map ({incidents.data?.length ?? 0} captures)</h2>
             <p className="text-xs text-slate-400">
-              All captured photos, mobile screenshots &amp; screen recordings are kept exclusively in Evidence &amp; Map and Folders.
+              All captured photos, mobile screenshots &amp; screen recordings are kept exclusively in Evidence &amp; Map.
             </p>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
           <Link to="/app/evidence" className="rounded-md bg-cyan px-3.5 py-2 text-xs font-bold text-ink">
             Open Evidence &amp; Map
-          </Link>
-          <Link to="/app/folders" className="rounded-md border border-lime/40 bg-lime/10 px-3.5 py-2 text-xs font-semibold text-lime">
-            Open Folders
           </Link>
         </div>
       </section>

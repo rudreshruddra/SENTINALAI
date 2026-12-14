@@ -9,7 +9,7 @@ const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; det
   {
     tag: 'NEW',
     title: 'Google Account Picker Sign-In, Country Phone Checkup, Hardware Fingerprint Lock & 5-Angle Biometric Profile',
-    detail: 'Sign in directly with Continue with Google, Phone + Country Code SMS/OTP, or Passwordless "Try Another Way" options; unlock with your real hardware Fingerprint sensor (Android KeyStore / Windows Hello); enroll a 5-Angle + Live Motion Anti-Spoof Biometric Profile; and teach ZolGuard lighting/angles anytime with "It\'s Me" on Subject Vault folders.',
+    detail: 'Sign in directly with Continue with Google, Phone + Country Code SMS/OTP, or Passwordless "Try Another Way" options; unlock with your real hardware Fingerprint sensor (Android KeyStore / Windows Hello); and enroll a 5-Angle + Live Motion Anti-Spoof Biometric Profile.',
   },
   {
     tag: 'IMPROVED',
@@ -25,11 +25,6 @@ const LATEST_HIGHLIGHTS: { tag: 'NEW' | 'FIXED' | 'IMPROVED'; title: string; det
     tag: 'NEW',
     title: 'Official Email + Real 6-Digit Email OTP Account Verification',
     detail: 'Creating a new account requires a valid official email, a strong password, and real 6-digit OTP verification delivered directly to your email inbox before signing in.',
-  },
-  {
-    tag: 'NEW',
-    title: 'Subject Vault Folders (Subject 1..N) + Face Memory & Day Search',
-    detail: 'Every distinct unrecognized face automatically gets its own vault folder (Subject 1, 2, …). If the same person returns minutes or days later — even after someone else appeared in between — their photos and unauthorized screen videos are archived in that exact same folder, grouped day-wise with separate Photos & Videos tabs and a Date/Time Search Bar.',
   },
   {
     tag: 'NEW',
