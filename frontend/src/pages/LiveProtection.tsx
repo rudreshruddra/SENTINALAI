@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from 'react'
 import type React from 'react'
 import { Link } from 'react-router-dom'
 import { useRealtime } from '../hooks/useRealtime'
-import { api } from '../lib/api'
+import { api, apiError } from '../lib/api'
+import { fetchLiveLocationPreference, getLocalLiveLocationEnabled, LIVE_LOCATION_EVENT, updateLiveLocationPreference } from '../lib/liveLocation'
 import { formatLocalTime } from '../lib/time'
 
 type LiveState = { online: boolean; battery_percent: number | null; network_type: string; updated_at: string }
@@ -47,7 +48,9 @@ function haversineMeters(lat1: number, lon1: number, lat2: number, lon2: number)
 export function LiveProtection() {
   const client = useQueryClient()
   const [deviceId, setDeviceId] = useState<number | null>(() => Number(localStorage.getItem(browserKey)) || null)
-  const [locationOn, setLocationOn] = useState(false)
+  const [locationOn, setLocationOn] = useState<boolean>(() => getLocalLiveLocationEnabled())
+  const [togglingLocation, setTogglingLocation] = useState(false)
+  const isGuestSession = Boolean(sessionStorage.getItem('sentinel_access_log_id'))
   const [locationPermission, setLocationPermission] = useState<LocationPermissionState>('checking')
   const [locationError, setLocationError] = useState('')
   const [zoneName, setZoneName] = useState('')
@@ -180,33 +183,45 @@ export function LiveProtection() {
   }, [])
 
   useEffect(() => {
+    void fetchLiveLocationPreference().then((enabled) => setLocationOn(enabled))
+    const onToggle = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ enabled?: boolean }>).detail
+      setLocationOn(Boolean(detail?.enabled))
+    }
+    window.addEventListener(LIVE_LOCATION_EVENT, onToggle)
+    return () => window.removeEventListener(LIVE_LOCATION_EVENT, onToggle)
+  }, [])
+
+  useEffect(() => {
     if (!locationOn) return
     if (!('geolocation' in navigator)) {
       setLocationError('Live location is not supported on this device or browser.')
-      setLocationOn(false)
       return
     }
     let active = true
     let watch: number | null = null
     setLocationError('')
-    readCurrentPosition().then(first => {
-      if (!active) return
-      void postLocation(first)
+    const startWatch = () => {
       watch = navigator.geolocation.watchPosition(
         next => {
           void postLocation(next).catch(() => setLocationError('Location reached the device, but could not sync to ZolGuard. Check your connection.'))
         },
         error => {
           if (!active) return
+          // Keep Always-On Live Location enabled; only report signal warning until Owner explicitly disables it
           setLocationError(locationErrorMessage(error))
-          setLocationOn(false)
         },
         locationOptions,
       )
+    }
+    readCurrentPosition().then(first => {
+      if (!active) return
+      void postLocation(first)
+      startWatch()
     }).catch((error: GeolocationPositionError) => {
       if (!active) return
       setLocationError(locationErrorMessage(error))
-      setLocationOn(false)
+      startWatch()
     })
     return () => {
       active = false
@@ -214,12 +229,26 @@ export function LiveProtection() {
     }
   }, [locationOn, postLocation])
 
-  const toggleLocation = () => {
+  const toggleLocation = async () => {
     if (locationPermission === 'unsupported') {
       setLocationError('Live location is not supported on this device or browser.')
       return
     }
-    setLocationOn(active => !active)
+    if (locationOn && isGuestSession) {
+      setLocationError('Only the Primary Holder (Owner) can disable Always-On Live Location.')
+      return
+    }
+    setTogglingLocation(true)
+    setLocationError('')
+    try {
+      const next = await updateLiveLocationPreference(!locationOn)
+      setLocationOn(next)
+      void client.invalidateQueries({ queryKey: ['live-context'] })
+    } catch (err) {
+      setLocationError(apiError(err, 'Could not update Always-On Live Location setting.'))
+    } finally {
+      setTogglingLocation(false)
+    }
   }
 
   const geofences = useQuery({
@@ -325,10 +354,28 @@ export function LiveProtection() {
       <section className="glass mt-5 rounded-lg p-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2"><MapPinned className="text-cyan" /><h2 className="font-semibold">Live location boundaries</h2></div>
-            <p className="mt-2 max-w-xl text-sm leading-6 text-slate-400">Location monitoring is temporary and permission-based. Save your current position as a named boundary, and ZolGuard will log an alert if the live session leaves it.</p>
+            <div className="flex items-center gap-2">
+              <MapPinned className="text-cyan" />
+              <h2 className="font-semibold">Live location boundaries</h2>
+              {locationOn && (
+                <span className="rounded-full border border-lime/40 bg-lime/15 px-2.5 py-0.5 text-[11px] font-semibold text-lime">
+                  Always-On Locked
+                </span>
+              )}
+            </div>
+            <p className="mt-2 max-w-xl text-sm leading-6 text-slate-400">Once enabled by the Owner, Live Location stays permanently ON across tabs, app close, and reopen (and runs 24/7 in Android background) until the Owner explicitly disables it.</p>
           </div>
-          <button onClick={toggleLocation} disabled={locationPermission === 'unsupported'} className={`rounded-md px-4 py-2 text-sm font-semibold disabled:opacity-60 ${locationOn ? 'bg-coral text-white' : 'bg-cyan text-ink'}`}>{locationOn ? 'Stop live location' : 'Enable live location'}</button>
+          <button
+            onClick={() => void toggleLocation()}
+            disabled={togglingLocation || locationPermission === 'unsupported' || (locationOn && isGuestSession)}
+            className={`rounded-md px-4 py-2 text-sm font-semibold disabled:opacity-60 ${locationOn ? 'bg-coral text-white' : 'bg-cyan text-ink'}`}
+          >
+            {togglingLocation
+              ? 'Saving...'
+              : locationOn
+                ? (isGuestSession ? 'Locked by Owner' : 'Disable live location')
+                : 'Enable always-on live location'}
+          </button>
         </div>
         {locationError && <div className="mt-5 flex items-start gap-2 rounded-md border border-coral/35 bg-coral/10 p-4 text-sm text-coral">
           <AlertCircle size={17} className="mt-0.5 shrink-0" />

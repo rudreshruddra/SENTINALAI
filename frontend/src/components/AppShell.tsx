@@ -21,9 +21,10 @@ import {
 import { useCallback, useEffect, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useRealtime } from '../hooks/useRealtime'
-import { notifyDevice, setConfiguredAlarmEnabled, setConfiguredAlarmSound } from '../lib/alarm'
+import { notifyDevice, setConfiguredAlarmEnabled, setConfiguredAlarmSound, startAlarm, type AlarmSoundId } from '../lib/alarm'
 import { api, clearSession, getStoredUser } from '../lib/api'
 import { getNativeBackgroundStatus, isAndroidNativeApp, loadPersistentShieldPrefs, stopNativeBackgroundService, syncNativeBackgroundService } from '../lib/backgroundShield'
+import { fetchLiveLocationPreference, getLocalLiveLocationEnabled, LIVE_LOCATION_EVENT } from '../lib/liveLocation'
 import { GuardLockOverlay } from './GuardLockOverlay'
 import { Logo } from './Logo'
 import { QuickHandoffModal, type HandoffSession } from './QuickHandoffModal'
@@ -301,6 +302,9 @@ export function AppShell() {
               setGuestSession(null)
               setLockReason(data.reason || 'Device moved outside allowed range.')
               setLocked(true)
+              if (guard.data?.alarm_enabled !== false) {
+                startAlarm((guard.data?.alarm_sound as AlarmSoundId | undefined) || 'classic_siren')
+              }
               void notifyDevice('ZolGuard Perimeter Lock', data.reason || 'Device moved outside allowed range and was secured.')
             }
           })
@@ -310,7 +314,55 @@ export function AppShell() {
       { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 },
     )
     return () => navigator.geolocation.clearWatch(watch)
-  }, [guard.data?.enabled, guard.data?.lock_on_move, guestSession, handoffSession, locked])
+  }, [guard.data?.enabled, guard.data?.lock_on_move, guard.data?.alarm_enabled, guard.data?.alarm_sound, guestSession, handoffSession, locked])
+
+  // Persistent Always-On Live Location: stays ON across tabs, app close, and reopen until Owner explicitly disables it
+  const [liveLocationEnabled, setLiveLocationEnabled] = useState<boolean>(() => getLocalLiveLocationEnabled())
+
+  useEffect(() => {
+    void fetchLiveLocationPreference().then((enabled) => setLiveLocationEnabled(enabled))
+    const onToggle = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ enabled?: boolean }>).detail
+      setLiveLocationEnabled(Boolean(detail?.enabled))
+    }
+    window.addEventListener(LIVE_LOCATION_EVENT, onToggle)
+    return () => window.removeEventListener(LIVE_LOCATION_EVENT, onToggle)
+  }, [])
+
+  useEffect(() => {
+    if (!liveLocationEnabled || !('geolocation' in navigator)) return
+    let active = true
+    let lastPostedMs = 0
+    const postFix = (pos: GeolocationPosition) => {
+      if (!active) return
+      const nowMs = Date.now()
+      if (nowMs - lastPostedMs < 12000) return
+      lastPostedMs = nowMs
+      void api
+        .post('/location/check', {
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy_meters: Math.round(pos.coords.accuracy || 0),
+        })
+        .then(() => {
+          void client.invalidateQueries({ queryKey: ['live-context'] })
+          void client.invalidateQueries({ queryKey: ['guard-map-status'] })
+        })
+        .catch(() => {})
+    }
+    navigator.geolocation.getCurrentPosition(postFix, () => {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 })
+    const watch = navigator.geolocation.watchPosition(
+      postFix,
+      () => {
+        // Never disable persistent live location on a temporary GPS timeout or weak signal
+      },
+      { enableHighAccuracy: true, maximumAge: 10000, timeout: 20000 },
+    )
+    return () => {
+      active = false
+      navigator.geolocation.clearWatch(watch)
+    }
+  }, [liveLocationEnabled, client])
 
   // Continuous guest face verification: if face cannot be read properly during guest access, lock mobile immediately
   useEffect(() => {

@@ -15,7 +15,7 @@ from app.core.config import BACKEND_DIR, get_settings
 from app.core.security import current_user, hash_password, verify_password
 from app.database import get_db
 from app.models import AccessGrant, AccessLog, Geofence, GuardSettings, IntrusionIncident, TrustedContact, UnknownPerson, User, UserBiometricCredential, UserProfile
-from app.services.face import check_face_readability, check_liveness_pair, compute_face_signature, face_similarity, is_same_face, match_face_gallery, parse_face_bbox, parse_landmark2d_vector, parse_landmark_vector, stamp_geotag_on_image
+from app.services.face import check_face_readability, check_liveness_pair, compute_face_signature, face_similarity, is_same_face, is_sface_available, match_face_gallery, parse_face_bbox, parse_landmark2d_vector, parse_landmark_vector, stamp_geotag_on_image
 from app.services.notify import record_event
 from app.services.vault import delete_vault_blob, read_vault_blob, save_vault_blob
 
@@ -161,9 +161,37 @@ def incident_payload(item: IntrusionIncident) -> dict:
             "reviewed": item.reviewed, "created_at": item.created_at}
 
 
+def _sync_live_gps(db: Session, user: User, lat: str, lon: str) -> None:
+    """Persist fresh camera/device GPS coordinates into LiveLocationState so maps & alerts stay exact."""
+    lat_s = (lat or "").strip()[:32]
+    lon_s = (lon or "").strip()[:32]
+    if not lat_s or not lon_s:
+        return
+    try:
+        lat_f, lon_f = float(lat_s), float(lon_s)
+        if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0):
+            return
+        if abs(lat_f) < 1e-6 and abs(lon_f) < 1e-6:
+            return
+    except Exception:
+        return
+    from app.models import LiveLocationState
+    live = db.scalar(select(LiveLocationState).where(LiveLocationState.user_id == user.id))
+    if not live:
+        live = LiveLocationState(user_id=user.id, latitude=lat_s, longitude=lon_s, updated_at=now())
+        db.add(live)
+    else:
+        live.latitude = lat_s
+        live.longitude = lon_s
+        live.updated_at = now()
+
+
 def _best_gps_for_user(db: Session, user: User, lat: str, lon: str) -> tuple[str, str]:
-    if lat and lon:
-        return lat[:32], lon[:32]
+    lat_s = (lat or "").strip()[:32]
+    lon_s = (lon or "").strip()[:32]
+    if lat_s and lon_s:
+        _sync_live_gps(db, user, lat_s, lon_s)
+        return lat_s, lon_s
     from app.models import LiveLocationState
     live = db.scalar(select(LiveLocationState).where(LiveLocationState.user_id == user.id))
     if live and live.latitude and live.longitude:
@@ -183,10 +211,40 @@ def _is_sig_v4(raw_sig: str) -> bool:
         return False
 
 
+def _has_sface_sig(raw_sig: str) -> bool:
+    if not raw_sig:
+        return False
+    try:
+        obj = json.loads(raw_sig)
+        return obj.get("v") == 4 and isinstance(obj.get("sface"), list) and len(obj["sface"]) == 128
+    except Exception:
+        return False
+
+
+def _read_owner_photo_bytes(db: Session, rel_path: str) -> bytes | None:
+    if not rel_path:
+        return None
+    found = read_vault_blob(db, rel_path)
+    if found:
+        return found[0]
+    p = BACKEND_DIR / rel_path.lstrip("/")
+    if p.exists():
+        try:
+            return p.read_bytes()
+        except OSError:
+            return None
+    return None
+
+
 def _ensure_v4_owner_signatures(db: Session, user: User, profile: UserProfile) -> None:
-    """Lazily upgrade legacy v3 Owner face signatures to v4 using saved Vault / disk photos."""
-    if not profile or (_is_sig_v4(profile.face_signature or "")):
+    """Lazily upgrade Owner face signatures to OpenCV YuNet+SFace neural v4 using saved Vault/Profile photos."""
+    if not profile:
         return
+    need_v4 = not _is_sig_v4(profile.face_signature or "")
+    need_sface = is_sface_available() and not _has_sface_sig(profile.face_signature or "")
+    if not need_v4 and not need_sface:
+        return
+
     old_sigs: list[str] = []
     try:
         parsed = json.loads(profile.face_signatures_json or "[]")
@@ -198,6 +256,20 @@ def _ensure_v4_owner_signatures(db: Session, user: User, profile: UserProfile) -
         old_sigs = [profile.face_signature]
 
     new_sigs: list[str] = []
+    seen_shas: set[str] = set()
+
+    def _append_sig(sig: str) -> None:
+        if not _is_sig_v4(sig):
+            return
+        try:
+            sha = json.loads(sig).get("sha") or sig[:48]
+        except Exception:
+            sha = sig[:48]
+        if sha not in seen_shas:
+            seen_shas.add(sha)
+            new_sigs.append(sig)
+
+    # 1. Recompute from all saved 5-angle Vault photos
     for idx in range(8):
         found = read_vault_blob(db, f"owner-angle:{user.id}:{idx}")
         if not found:
@@ -213,35 +285,40 @@ def _ensure_v4_owner_signatures(db: Session, user: User, profile: UserProfile) -
                     lm2d_vec = old_obj["lm2d"]
             except Exception:
                 pass
-        recomputed = compute_face_signature(found[0], lm_vec, lm2d_vec=lm2d_vec)
-        if _is_sig_v4(recomputed):
-            new_sigs.append(recomputed)
+        _append_sig(compute_face_signature(found[0], lm_vec, lm2d_vec=lm2d_vec))
 
-    if not new_sigs and profile.avatar_path:
-        avatar_bytes: bytes | None = None
-        found = read_vault_blob(db, profile.avatar_path)
-        if found:
-            avatar_bytes = found[0]
-        else:
-            p = BACKEND_DIR / profile.avatar_path.lstrip("/")
-            if p.exists():
-                avatar_bytes = p.read_bytes()
-        if avatar_bytes:
-            lm_vec = None
-            try:
-                old_obj = json.loads(profile.face_signature or "{}")
-                if isinstance(old_obj.get("lm"), list):
-                    lm_vec = old_obj["lm"]
-            except Exception:
-                pass
-            recomputed = compute_face_signature(avatar_bytes, lm_vec)
-            if _is_sig_v4(recomputed):
-                new_sigs.append(recomputed)
+    # 2. Always include Profile avatar_path and Guard owner_face_path so Profile photo ALWAYS matches Owner
+    guard = db.scalar(select(GuardSettings).where(GuardSettings.user_id == user.id))
+    candidate_paths = []
+    if profile.avatar_path:
+        candidate_paths.append(profile.avatar_path)
+    if guard and guard.owner_face_path and guard.owner_face_path not in candidate_paths:
+        candidate_paths.append(guard.owner_face_path)
+    for rel_path in candidate_paths:
+        photo_bytes = _read_owner_photo_bytes(db, rel_path)
+        if not photo_bytes:
+            continue
+        lm_vec = None
+        try:
+            old_obj = json.loads(profile.face_signature or "{}")
+            if isinstance(old_obj.get("lm"), list):
+                lm_vec = old_obj["lm"]
+        except Exception:
+            pass
+        _append_sig(compute_face_signature(photo_bytes, lm_vec))
 
+    # Prioritize SFace-enabled signatures at the front; avoid rewriting if only synthetic non-face v4 existed
     if new_sigs:
-        profile.face_signature = new_sigs[0]
-        profile.face_signatures_json = json.dumps(new_sigs[:8])
-        db.commit()
+        sface_sigs = [s for s in new_sigs if _has_sface_sig(s)]
+        if sface_sigs:
+            ordered = (sface_sigs + [s for s in new_sigs if s not in sface_sigs])[:8]
+            profile.face_signature = ordered[0]
+            profile.face_signatures_json = json.dumps(ordered)
+            db.commit()
+        elif need_v4:
+            profile.face_signature = new_sigs[0]
+            profile.face_signatures_json = json.dumps(new_sigs[:8])
+            db.commit()
 
 
 def _authorized_face_match(db: Session, user: User, captured_sig: str) -> tuple[str | None, float]:
@@ -1528,7 +1605,7 @@ async def upload_log_face(
             _ensure_v4_owner_signatures(db, user, profile)
             live_sig = compute_face_signature(data, lm_vec, face_bbox=bbox_tup, lm2d_vec=lm2d_vec)
             similarity = match_face_gallery(live_sig, profile.face_signatures_json or "", profile.face_signature or "")
-            if similarity < 0.58:
+            if similarity < 0.56:
                 owner_mismatch = True
                 mismatch = True
                 pct = round(similarity * 100)
@@ -1797,8 +1874,11 @@ async def record_device_monitor_snapshot(
         face_bbox=parse_face_bbox(face_bbox),
         lm2d_vec=parse_landmark2d_vector(landmarks_2d_json),
     )
+    if latitude and longitude:
+        _sync_live_gps(db, user, latitude, longitude)
     authorized_actor, owner_score = _authorized_face_match(db, user, captured_sig)
     if authorized_actor:
+        db.commit()
         return {
             "ok": True,
             "is_owner": True,

@@ -86,6 +86,9 @@ _TABLE_MIGRATIONS = {
         "unknown_person_id": ("INTEGER", "INTEGER"),
         "app_name": ("VARCHAR(120) DEFAULT ''", "VARCHAR(120) DEFAULT ''"),
     },
+    "live_location_states": {
+        "live_location_enabled": ("BOOLEAN DEFAULT FALSE", "BOOLEAN DEFAULT 0"),
+    },
 }
 
 def ensure_schema() -> None:

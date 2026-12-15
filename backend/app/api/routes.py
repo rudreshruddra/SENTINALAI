@@ -5,6 +5,7 @@ from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
 from uuid import uuid4
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, Query, Response, UploadFile, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
@@ -299,6 +300,41 @@ def update_geofence(geofence_id: int, body: GeofenceIn, user: User = Depends(cur
 @router.delete("/geofences/{geofence_id}")
 def delete_geofence(geofence_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
     db.delete(owned_or_404(db, Geofence, geofence_id, user.id)); db.commit(); return {"ok": True}
+class LiveLocationPrefIn(BaseModel):
+    enabled: bool
+
+
+@router.get("/location/preference")
+def get_live_location_preference(user: User = Depends(current_user), db: Session = Depends(get_db)):
+    location = db.scalar(select(LiveLocationState).where(LiveLocationState.user_id == user.id))
+    return {
+        "enabled": bool(location and location.live_location_enabled),
+        "latitude": location.latitude if location else "",
+        "longitude": location.longitude if location else "",
+        "accuracy_meters": location.accuracy_meters if location else 0,
+        "updated_at": location.updated_at if location else None,
+    }
+
+
+@router.put("/location/preference")
+def set_live_location_preference(
+    body: LiveLocationPrefIn,
+    x_zolguard_role: str | None = Header(default=None),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    if (x_zolguard_role or "").strip().lower() == "guest":
+        raise HTTPException(403, "Only the Primary Holder (Owner) can enable or disable Always-On Live Location.")
+    location = db.scalar(select(LiveLocationState).where(LiveLocationState.user_id == user.id)) or LiveLocationState(
+        user_id=user.id, latitude="", longitude="",
+    )
+    location.live_location_enabled = bool(body.enabled)
+    db.add(location)
+    db.commit()
+    return {"ok": True, "enabled": bool(location.live_location_enabled)}
+
+
+@router.post("/location/update")
 @router.post("/location/check")
 async def check_location(body: LocationUpdateIn, background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
     zones = list(db.scalars(select(Geofence).where(Geofence.user_id == user.id, Geofence.enabled == True)).all())  # noqa: E712
@@ -331,7 +367,7 @@ def live_security_context(user: User = Depends(current_user), db: Session = Depe
     if location_fresh and not outside: points += 25
     if contacts: points += 25
     status = "Ready" if points >= 75 else "Partial context" if points >= 40 else "Needs setup"
-    return {"readiness_score":points,"status":status,"browser_online":bool(browser and browser.online),"location_active":location_fresh,"location_accuracy_meters":location.accuracy_meters if location_fresh and location else None,"outside_zones":outside,"contacts":[{"id":c.id,"name":c.name,"phone":c.phone,"relationship":c.relationship} for c in contacts],"explanation":"Readiness is based on live device presence, a location update less than 90 seconds old, whether that update is inside enabled boundaries, and at least one trusted contact. It is not a threat probability."}
+    return {"readiness_score":points,"status":status,"browser_online":bool(browser and browser.online),"location_active":location_fresh,"live_location_enabled":bool(location and location.live_location_enabled),"location_accuracy_meters":location.accuracy_meters if location_fresh and location else None,"outside_zones":outside,"contacts":[{"id":c.id,"name":c.name,"phone":c.phone,"relationship":c.relationship} for c in contacts],"explanation":"Readiness is based on live device presence, a location update less than 90 seconds old, whether that update is inside enabled boundaries, and at least one trusted contact. It is not a threat probability."}
 @router.post("/security/safety-check")
 async def create_safety_check(background: BackgroundTasks, user: User = Depends(current_user), db: Session = Depends(get_db)):
     contacts = list(db.scalars(select(TrustedContact).where(TrustedContact.user_id == user.id)).all())

@@ -43,6 +43,7 @@ import android.hardware.camera2.CaptureRequest;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.media.Image;
 import android.media.ImageReader;
@@ -114,7 +115,7 @@ public class SentinelGuardService extends Service {
 
     private static final String CHANNEL_ID = "sentinel_always_on_channel";
     private static final int NOTIFICATION_ID = 4041;
-    private static final long GPS_INTERVAL_MS = 60_000L;
+    private static final long GPS_INTERVAL_MS = 30_000L;
     private static final long APP_POLL_INTERVAL_MS = 15_000L;
     private static final long MIN_FACE_CAPTURE_GAP_MS = 35_000L;
     private static final long MIN_LOCKSCREEN_CAPTURE_GAP_MS = 18_000L;
@@ -148,6 +149,23 @@ public class SentinelGuardService extends Service {
     private boolean useBackNext = false;
     private final LinkedHashMap<String, Long> recentApps = new LinkedHashMap<>();
     private volatile FaceDetector mlFaceDetector = null;
+    private volatile Location lastAccurateLocation = null;
+    private boolean locationUpdatesRegistered = false;
+
+    private final LocationListener continuousLocationListener = new LocationListener() {
+        @Override
+        public void onLocationChanged(@NonNull Location location) {
+            if (isBetterLocation(location, lastAccurateLocation)) {
+                lastAccurateLocation = location;
+            }
+        }
+
+        @Override
+        public void onProviderEnabled(@NonNull String provider) {}
+
+        @Override
+        public void onProviderDisabled(@NonNull String provider) {}
+    };
 
     private final BroadcastReceiver unlockReceiver = new BroadcastReceiver() {
         @Override
@@ -275,10 +293,13 @@ public class SentinelGuardService extends Service {
 
         if (!isRunning) {
             isRunning = true;
+            registerContinuousLocationUpdates();
             handler.removeCallbacks(gpsHeartbeatTask);
             handler.removeCallbacks(appMonitorTask);
             handler.post(gpsHeartbeatTask);
             handler.postDelayed(appMonitorTask, 4000L);
+        } else {
+            registerContinuousLocationUpdates();
         }
         String action = intent != null ? intent.getAction() : null;
         if (ACTION_TRIGGER_FACE_CHECK.equals(action)) {
@@ -407,6 +428,7 @@ public class SentinelGuardService extends Service {
     @Override
     public void onDestroy() {
         isRunning = false;
+        unregisterContinuousLocationUpdates();
         handler.removeCallbacks(gpsHeartbeatTask);
         handler.removeCallbacks(appMonitorTask);
         try {
@@ -525,12 +547,84 @@ public class SentinelGuardService extends Service {
                 .build();
     }
 
+    private synchronized void registerContinuousLocationUpdates() {
+        if (locationUpdatesRegistered || !hasLocationPermission(this)) return;
+        try {
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm == null) return;
+            boolean registeredAny = false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+                try {
+                    lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, 15_000L, 5.0f, continuousLocationListener, Looper.getMainLooper());
+                    registeredAny = true;
+                } catch (Exception ignored) {
+                }
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                try {
+                    lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 15_000L, 5.0f, continuousLocationListener, Looper.getMainLooper());
+                    registeredAny = true;
+                } catch (Exception ignored) {
+                }
+            }
+            if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                try {
+                    lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 25_000L, 15.0f, continuousLocationListener, Looper.getMainLooper());
+                    registeredAny = true;
+                } catch (Exception ignored) {
+                }
+            }
+            locationUpdatesRegistered = registeredAny;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private synchronized void unregisterContinuousLocationUpdates() {
+        if (!locationUpdatesRegistered) return;
+        try {
+            LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            if (lm != null) {
+                lm.removeUpdates(continuousLocationListener);
+            }
+        } catch (Exception ignored) {
+        }
+        locationUpdatesRegistered = false;
+    }
+
+    private static boolean isBetterLocation(Location candidate, Location currentBest) {
+        if (candidate == null) return false;
+        if (Math.abs(candidate.getLatitude()) < 1e-6 && Math.abs(candidate.getLongitude()) < 1e-6) return false;
+        if (currentBest == null) return true;
+        long timeDelta = candidate.getTime() - currentBest.getTime();
+        boolean isSignificantlyNewer = timeDelta > 120_000L;
+        boolean isSignificantlyOlder = timeDelta < -120_000L;
+        if (isSignificantlyNewer) return true;
+        if (isSignificantlyOlder) return false;
+
+        float accDelta = candidate.getAccuracy() - currentBest.getAccuracy();
+        boolean isMoreAccurate = accDelta < 0;
+        boolean isSignificantlyLessAccurate = accDelta > 80.0f;
+        if (isMoreAccurate) return true;
+        if (timeDelta > 0 && !isSignificantlyLessAccurate) return true;
+        return false;
+    }
+
     private Location getBestLocation() {
         if (!hasLocationPermission(this)) return null;
         try {
             LocationManager lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
             if (lm == null) return null;
-            Location best = null;
+            Location best = lastAccurateLocation;
+            boolean hasFine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    Location fused = lm.getLastKnownLocation(LocationManager.FUSED_PROVIDER);
+                    if (isBetterLocation(fused, best)) best = fused;
+                } catch (Exception ignored) {
+                }
+            }
             String[] providers = new String[]{
                 LocationManager.GPS_PROVIDER,
                 LocationManager.NETWORK_PROVIDER,
@@ -538,28 +632,32 @@ public class SentinelGuardService extends Service {
             };
             for (String p : providers) {
                 try {
-                    if (LocationManager.GPS_PROVIDER.equals(p) &&
-                            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-                        continue;
-                    }
+                    if (LocationManager.GPS_PROVIDER.equals(p) && !hasFine) continue;
                     Location cand = lm.getLastKnownLocation(p);
-                    if (cand != null && (best == null || cand.getTime() > best.getTime())) {
+                    if (isBetterLocation(cand, best)) {
                         best = cand;
                     }
                 } catch (Exception ignored) {
                 }
             }
-            // Request a fresh live fix when cached fix is missing or older than 45 seconds
-            boolean isStale = best == null || (System.currentTimeMillis() - best.getTime() > 45_000L);
-            if (isStale && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                final Location[] fresh = new Location[1];
-                String activeProvider = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-                        ? LocationManager.NETWORK_PROVIDER
-                        : (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
-                                && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                                ? LocationManager.GPS_PROVIDER
-                                : "");
-                if (!activeProvider.isEmpty()) {
+
+            // Request a fresh high-accuracy fix if missing, older than 25s, or coarser than 60m
+            long nowMs = System.currentTimeMillis();
+            boolean needFresh = best == null
+                    || (nowMs - best.getTime() > 25_000L)
+                    || (best.hasAccuracy() && best.getAccuracy() > 60.0f);
+            if (needFresh && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                String[] activeOrder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                        ? new String[]{LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}
+                        : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
+                for (String activeProvider : activeOrder) {
+                    if (LocationManager.GPS_PROVIDER.equals(activeProvider) && !hasFine) continue;
+                    try {
+                        if (!lm.isProviderEnabled(activeProvider)) continue;
+                    } catch (Exception ignored) {
+                        continue;
+                    }
+                    final Location[] fresh = new Location[1];
                     CountDownLatch latch = new CountDownLatch(1);
                     CancellationSignal cs = new CancellationSignal();
                     try {
@@ -567,16 +665,24 @@ public class SentinelGuardService extends Service {
                             fresh[0] = loc;
                             latch.countDown();
                         });
-                        if (!latch.await(2500L, TimeUnit.MILLISECONDS)) {
+                        if (!latch.await(3200L, TimeUnit.MILLISECONDS)) {
                             cs.cancel();
                         }
                     } catch (Exception ignored) {
                         cs.cancel();
                     }
-                    if (fresh[0] != null && (best == null || fresh[0].getTime() >= best.getTime())) {
+                    if (fresh[0] != null && isBetterLocation(fresh[0], best)) {
                         best = fresh[0];
+                        lastAccurateLocation = fresh[0];
+                    }
+                    if (best != null && (System.currentTimeMillis() - best.getTime() <= 25_000L)
+                            && (!best.hasAccuracy() || best.getAccuracy() <= 50.0f)) {
+                        break;
                     }
                 }
+            }
+            if (best != null) {
+                lastAccurateLocation = best;
             }
             return best;
         } catch (Exception e) {

@@ -399,12 +399,25 @@ export function EvidenceMap() {
   const activePeople = people.filter((p) => p.access_status === 'ACTIVE').length
   const revokedPeople = people.filter((p) => p.access_status === 'REVOKED').length
 
+  const latestIncidentWithGps = (incidents.data || []).find((i) => Boolean(i.latitude && i.longitude))
   const mapLat =
     selectedCoords?.lat ??
-    (anchor?.latitude ? Number(anchor.latitude) : live?.latitude ? Number(live.latitude) : null)
+    (latestIncidentWithGps?.latitude
+      ? Number(latestIncidentWithGps.latitude)
+      : live?.latitude
+        ? Number(live.latitude)
+        : anchor?.latitude
+          ? Number(anchor.latitude)
+          : null)
   const mapLon =
     selectedCoords?.lon ??
-    (anchor?.longitude ? Number(anchor.longitude) : live?.longitude ? Number(live.longitude) : null)
+    (latestIncidentWithGps?.longitude
+      ? Number(latestIncidentWithGps.longitude)
+      : live?.longitude
+        ? Number(live.longitude)
+        : anchor?.longitude
+          ? Number(anchor.longitude)
+          : null)
 
   const osmEmbedUrl =
     mapLat !== null && mapLon !== null

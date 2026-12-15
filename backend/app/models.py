@@ -224,6 +224,7 @@ class LiveLocationState(Base):
     longitude: Mapped[str] = mapped_column(String(32))
     accuracy_meters: Mapped[int] = mapped_column(Integer, default=0)
     outside_zones: Mapped[str] = mapped_column(Text, default="")
+    live_location_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

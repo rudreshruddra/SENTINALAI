@@ -1,9 +1,119 @@
 import hashlib
 import io
 import json
+import logging
+import threading
 from datetime import datetime, timezone
+from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+
+try:
+    import cv2  # type: ignore[import-not-found]
+except Exception:
+    cv2 = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
+
+_MODELS_DIR = Path(__file__).resolve().parent.parent / "models_data"
+_YUNET_PATH = _MODELS_DIR / "face_detection_yunet_2023mar.onnx"
+_SFACE_PATH = _MODELS_DIR / "face_recognition_sface_2021dec_int8.onnx"
+_NEURAL_LOCK = threading.Lock()
+_YUNET_DETECTOR = None
+_SFACE_RECOGNIZER = None
+_NEURAL_INIT_FAILED = False
+
+
+def is_sface_available() -> bool:
+    """Return True when OpenCV YuNet + SFace ONNX models are present and loadable."""
+    if cv2 is None or _NEURAL_INIT_FAILED:
+        return False
+    return _YUNET_PATH.exists() and _SFACE_PATH.exists()
+
+
+def _get_neural_models():
+    global _YUNET_DETECTOR, _SFACE_RECOGNIZER, _NEURAL_INIT_FAILED
+    if _NEURAL_INIT_FAILED or cv2 is None:
+        return None, None
+    if _YUNET_DETECTOR is not None and _SFACE_RECOGNIZER is not None:
+        return _YUNET_DETECTOR, _SFACE_RECOGNIZER
+    if not _YUNET_PATH.exists() or not _SFACE_PATH.exists():
+        return None, None
+    try:
+        det = cv2.FaceDetectorYN.create(str(_YUNET_PATH), "", (320, 320), 0.55, 0.3, 5000)
+        rec = cv2.FaceRecognizerSF.create(str(_SFACE_PATH), "")
+        _YUNET_DETECTOR = det
+        _SFACE_RECOGNIZER = rec
+        logger.info("Loaded OpenCV YuNet + SFace neural face recognition models")
+        return det, rec
+    except Exception as exc:
+        logger.warning("Failed to initialize OpenCV YuNet/SFace models: %s", exc)
+        _NEURAL_INIT_FAILED = True
+        return None, None
+
+
+def _extract_sface_embedding(
+    pil_img: Image.Image,
+) -> tuple[list[float] | None, list[float] | None, tuple[float, float, float, float] | None]:
+    """Detect face with YuNet, align via 5-point landmarks, and extract 128-dim L2-normed SFace embedding (+ mirror)."""
+    if cv2 is None or _NEURAL_INIT_FAILED:
+        return None, None, None
+    try:
+        rgb = np.asarray(pil_img.convert("RGB"), dtype=np.uint8)
+        h, w = rgb.shape[:2]
+        if w < 48 or h < 48:
+            return None, None, None
+        max_side = max(w, h)
+        if max_side > 640:
+            scale = 640.0 / float(max_side)
+            nw, nh = max(48, int(round(w * scale))), max(48, int(round(h * scale)))
+            rgb = cv2.resize(rgb, (nw, nh), interpolation=cv2.INTER_AREA)
+            h, w = nh, nw
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+
+        with _NEURAL_LOCK:
+            det, rec = _get_neural_models()
+            if det is None or rec is None:
+                return None, None, None
+            det.setInputSize((w, h))
+            det.setScoreThreshold(0.55)
+            _, faces = det.detect(bgr)
+            if faces is None or len(faces) == 0:
+                det.setScoreThreshold(0.35)
+                _, faces = det.detect(bgr)
+            if faces is None or len(faces) == 0:
+                return None, None, None
+            # Pick largest detected face by bounding-box area
+            best_face = max(faces, key=lambda f: float(max(0.0, f[2]) * max(0.0, f[3])))
+            aligned = rec.alignCrop(bgr, best_face)
+            if aligned is None or aligned.size == 0:
+                return None, None, None
+            feat = rec.feature(aligned).astype(np.float32).ravel()
+            feat_m = rec.feature(cv2.flip(aligned, 1)).astype(np.float32).ravel()
+
+        n1 = float(np.linalg.norm(feat))
+        n2 = float(np.linalg.norm(feat_m))
+        if n1 < 1e-6 or n2 < 1e-6 or not np.all(np.isfinite(feat)) or not np.all(np.isfinite(feat_m)):
+            return None, None, None
+        v1 = np.round(feat / n1, 5).tolist()
+        v2 = np.round(feat_m / n2, 5).tolist()
+
+        x1 = max(0.0, min(1.0, float(best_face[0]) / float(w)))
+        y1 = max(0.0, min(1.0, float(best_face[1]) / float(h)))
+        x2 = max(0.0, min(1.0, float(best_face[0] + best_face[2]) / float(w)))
+        y2 = max(0.0, min(1.0, float(best_face[1] + best_face[3]) / float(h)))
+        bbox = (x1, y1, x2, y2) if (x2 - x1) >= 0.08 and (y2 - y1) >= 0.08 else None
+        return v1, v2, bbox
+    except Exception as exc:
+        logger.debug("SFace extraction skipped: %s", exc)
+        return None, None, None
+
+
+def _sface_cosine_to_score(cos_sim: float) -> float:
+    """Map SFace cosine similarity (OpenCV same-person threshold ~0.363) to [0.0, 1.0] aligned with 0.56 Owner threshold."""
+    if cos_sim >= 0.34:
+        return round(min(1.0, 0.56 + min(1.0, (cos_sim - 0.34) / 0.36) * 0.44), 4)
+    return round(max(0.0, (cos_sim - 0.05) / 0.29 * 0.55), 4)
 
 
 def check_face_readability(image_bytes: bytes) -> tuple[bool, str]:
@@ -177,11 +287,13 @@ def compute_face_signature(
     face_bbox: tuple[float, float, float, float] | None = None,
     lm2d_vec: list[float] | None = None,
 ) -> str:
-    """Compute a dual-scale illumination-invariant DoG-HOG + patch + 2D/3D landmark face signature (v4)."""
+    """Compute a neural OpenCV YuNet+SFace (128-dim) + dual-scale DoG-HOG + landmark face signature (v4)."""
     sha = hashlib.sha256(image_bytes).hexdigest()
     try:
         img = ImageOps.exif_transpose(Image.open(io.BytesIO(image_bytes))).convert("RGB")
-        face_crop = _extract_face_crop(img, face_bbox)
+        sface_vec, sface_m_vec, yunet_bbox = _extract_sface_embedding(img)
+        effective_bbox = face_bbox if face_bbox is not None else yunet_bbox
+        face_crop = _extract_face_crop(img, effective_bbox)
         mirrored_crop = ImageOps.mirror(face_crop)
 
         hog, hog4, p16 = _compute_dog_hog_and_patch(face_crop)
@@ -191,7 +303,7 @@ def compute_face_signature(
         payload: dict = {
             "sha": sha,
             "v": 4,
-            "has_bbox": face_bbox is not None,
+            "has_bbox": effective_bbox is not None,
             "hog": hog,
             "hog_m": hog_m,
             "hog4": hog4,
@@ -200,8 +312,13 @@ def compute_face_signature(
             "p16_m": p16_m,
             "rel_rgb": rel_rgb,
         }
+        if sface_vec is not None:
+            payload["sface"] = sface_vec
+            payload["engine"] = "yunet_sface"
+            if sface_m_vec is not None:
+                payload["sface_m"] = sface_m_vec
         # Store standard portrait-crop descriptor alongside tight bbox so legacy/no-bbox enrollments still match apples-to-apples
-        if face_bbox is not None:
+        if effective_bbox is not None:
             wide_crop = _extract_face_crop(img, None)
             hog_w, hog4_w, p16_w = _compute_dog_hog_and_patch(wide_crop)
             hog_wm, hog4_wm, p16_wm = _compute_dog_hog_and_patch(ImageOps.mirror(wide_crop))
@@ -266,6 +383,21 @@ def _best_cos_pair(va_list: list, vb_list: list) -> float:
 
 
 def _face_similarity_v4(a: dict, b: dict) -> float:
+    # 1. Primary: OpenCV YuNet + SFace 128-dim deep neural face embeddings (immune to lighting/glasses/angle/camera shifts)
+    if isinstance(a.get("sface"), list) and isinstance(b.get("sface"), list) and len(a["sface"]) == 128 and len(b["sface"]) == 128:
+        a_vecs = [a["sface"]] + ([a["sface_m"]] if isinstance(a.get("sface_m"), list) and len(a["sface_m"]) == 128 else [])
+        b_vecs = [b["sface"]] + ([b["sface_m"]] if isinstance(b.get("sface_m"), list) and len(b["sface_m"]) == 128 else [])
+        best_cos = -1.0
+        for va in a_vecs:
+            aa = np.asarray(va, dtype=np.float32)
+            na = float(np.linalg.norm(aa)) + 1e-6
+            for vb in b_vecs:
+                bb = np.asarray(vb, dtype=np.float32)
+                c = float(np.dot(aa, bb) / (na * (float(np.linalg.norm(bb)) + 1e-6)))
+                if c > best_cos:
+                    best_cos = c
+        return _sface_cosine_to_score(best_cos)
+
     if not a.get("hog") or not b.get("hog"):
         return 0.0
 

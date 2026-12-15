@@ -313,3 +313,67 @@ class FaceDiscriminationTests(TestCase):
         ):
             ans = asyncio.run(AIService().ask("How do I secure my Android phone?", 85))
             self.assertEqual(ans, "Ollama local guidance active.")
+
+    def test_sface_neural_scoring_and_model_availability(self):
+        from app.services.face import _sface_cosine_to_score, is_sface_available
+
+        self.assertTrue(is_sface_available())
+        # Same person SFace cosine (~0.42–0.75) maps >= 0.56 (Owner threshold)
+        self.assertGreaterEqual(_sface_cosine_to_score(0.35), 0.56)
+        self.assertGreaterEqual(_sface_cosine_to_score(0.55), 0.80)
+        # Different person SFace cosine (<= 0.25) maps well below 0.56
+        self.assertLess(_sface_cosine_to_score(0.25), 0.45)
+        self.assertLess(_sface_cosine_to_score(0.10), 0.15)
+
+        rng = np.random.default_rng(42)
+        v_owner = rng.standard_normal(128).astype(np.float32)
+        v_owner /= np.linalg.norm(v_owner)
+        v_same = v_owner + rng.normal(0, 0.08, size=128).astype(np.float32)
+        v_same /= np.linalg.norm(v_same)
+        v_other = rng.standard_normal(128).astype(np.float32)
+        v_other /= np.linalg.norm(v_other)
+
+        sig_owner = json.dumps({"v": 4, "sha": "a1", "sface": v_owner.tolist(), "hog": []})
+        sig_same = json.dumps({"v": 4, "sha": "a2", "sface": v_same.tolist(), "hog": []})
+        sig_other = json.dumps({"v": 4, "sha": "a3", "sface": v_other.tolist(), "hog": []})
+
+        self.assertGreaterEqual(face_similarity(sig_owner, sig_same), 0.56)
+        self.assertLess(face_similarity(sig_owner, sig_other), 0.45)
+
+    def test_location_update_and_persistent_live_location_preference(self):
+        from app.api.routes import router as main_router
+
+        app = FastAPI()
+        app.include_router(main_router, prefix="/api/v1")
+
+        def test_db():
+            with self.sessions() as db:
+                yield db
+
+        app.dependency_overrides[get_db] = test_db
+        app.dependency_overrides[current_user] = lambda: self.user
+        client = TestClient(app)
+
+        # /location/update must exist (used by Android SentinelGuardService & GuardLockOverlay)
+        r_upd = client.post("/api/v1/location/update", json={"latitude": 17.4412, "longitude": 78.3911, "accuracy_meters": 12})
+        self.assertEqual(r_upd.status_code, 200)
+
+        # Owner can enable persistent always-on live location
+        r_on = client.put("/api/v1/location/preference", json={"enabled": True})
+        self.assertEqual(r_on.status_code, 200)
+        self.assertTrue(r_on.json()["enabled"])
+
+        # Reading preference returns enabled=True + saved live coords
+        r_get = client.get("/api/v1/location/preference")
+        self.assertEqual(r_get.status_code, 200)
+        self.assertTrue(r_get.json()["enabled"])
+        self.assertEqual(r_get.json()["latitude"], "17.4412")
+
+        # Guest session cannot disable live location
+        r_guest = client.put("/api/v1/location/preference", json={"enabled": False}, headers={"X-ZolGuard-Role": "guest"})
+        self.assertEqual(r_guest.status_code, 403)
+
+        # Owner can explicitly disable it
+        r_off = client.put("/api/v1/location/preference", json={"enabled": False})
+        self.assertEqual(r_off.status_code, 200)
+        self.assertFalse(r_off.json()["enabled"])
