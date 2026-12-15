@@ -23,8 +23,8 @@ jobs:
 
       - name: Compute monotonic Android OTA versionCode
         run: |
-          echo "ANDROID_VERSION_CODE=$((200 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
-          echo "ANDROID_VERSION_NAME=1.2.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_CODE=$((400 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_NAME=1.4.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
 
       - name: Build frontend & sync Capacitor Android
         env:
